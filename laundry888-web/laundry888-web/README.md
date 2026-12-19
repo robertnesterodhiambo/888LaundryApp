@@ -1,0 +1,94 @@
+# 888 Laundry Mart (HTML, CSS, JavaScript and SQLite)
+
+A web app for the laundry. Customers log in to book pickups and follow their orders step by step, and employees update each order as it moves through the shop.
+
+- **Front end:** plain HTML, CSS and JavaScript in `public/`. No frameworks.
+- **Server:** Node.js with Express (`server.js`). It saves everything and checks who is allowed to do what.
+- **Database:** one SQLite file, `data/laundry.db`. It comes with your price list already loaded. The tables are described in `schema.sql`.
+
+## What it does
+
+**Customers**
+- **Book without an account:** name, phone, location, day and time, and items. They get an order number to follow the order on the **Track** page. The booking form reminds them that without an account they miss member offers.
+- **Free account (phone number + password):** book faster, see every order step by step (Pending → Confirmed → Picked up → In queue → Spotting → Washing → Drying → Ready → En route → Delivered), and use member-only offers.
+
+**Employees** (staff login)
+- See **only orders that aren't delivered yet**: In progress, New bookings and Ready. Finished orders disappear from their view.
+- Move orders through the steps ("Mark as …", undo, jump to a step), and see pickups and deliveries for the day.
+- **Clothes count:** on each order, note how many pieces came in: shirts and tops, trousers and bottoms, socks (pairs), odd socks, towels, bedding, curtains, duvets, mats, shoes (pairs), bags and carpets. The app saves who counted and when. Customers see the count in their account and on the Track page, and it prints on the receipt. The order list shows "Not counted yet" until it's done.
+- **No money:** they don't see prices, totals, paid or unpaid, payments or reports, and they can't record payments, change delivery fees or discounts, or cancel orders.
+- Can enter orders only for customers already on the list, found with the **Find a returning customer** search (code name, name or phone). They **can't add customers or staff**, and the search shows only a few matches with the phone partly hidden (••• ••• 678).
+- **Customer code names:** employees and the owner can give a customer a short code such as MAMA-JOY or OLD-7, from the order page. Codes are unique, only staff see them, and they make returning customers who call in quick to find.
+
+**Owner (admin) only**
+- **Customers:** the full list with name, phone, building or location, and orders. Add and edit customers, and see who wants offers.
+- **Staff:** the list of employees; add them, change their passwords or switch them off.
+- **Money:** today and this month, M-Pesa vs cash, the last 14 days, who still owes, every payment, plus expenses and profit for the month.
+- **Expenses:** record rent, water, electricity, detergent, salaries, transport, repairs and other costs. See the month's money in, expenses and profit, with a breakdown by category.
+- **Payments, prices and offers:** record payments (each one is stamped "Confirmed by" with the name of the account that was logged in, shown on the order, the Money page and the receipt), print receipts, edit prices, create offers, see finished orders and cancel orders.
+
+## Run it on your Windows computer
+
+1. Install **Node.js 22 LTS or newer** from nodejs.org. Version 24 LTS is a good choice.
+2. Unzip this folder and open **Git Bash** in it.
+3. Run:
+
+```bash
+npm install        # downloads Express (one time)
+npm run setup      # creates your owner login (asks for a username and password)
+npm start
+```
+
+4. Open http://localhost:3000. Log in at http://localhost:3000/login with the owner username you chose. Your phone can open it too if it's on the same Wi-Fi: use your computer's IP address, for example `http://192.168.1.20:3000`.
+
+Run the automatic checks with `npm test`. They use a temporary database and never touch `data/laundry.db`.
+
+## The database
+
+- `data/laundry.db` is the only place your orders, customers and payments live. **Back it up** by copying the file, for example once a day to Google Drive or a flash disk. Stop the server first, or copy `laundry.db-wal` too if it exists.
+- You can open it with the free **DB Browser for SQLite** to look at tables or export to Excel. Don't edit orders there while the app is running.
+- Money is stored in whole shillings. Times are saved in UTC and shown in Nairobi time.
+
+## Settings
+
+Optional environment variables (set them before `npm start`):
+
+| Variable | What it does | Default |
+|---|---|---|
+| `PORT` | Web port | `3000` |
+| `DB_FILE` | Path of the database file | `data/laundry.db` |
+| `BUSINESS_NAME`, `BUSINESS_PHONE`, `BUSINESS_LOCATION` | Shown on pages | 888 Laundry Mart, 0769404327, Zimmerman, Nairobi |
+| `COOKIE_SECURE` | Set to `1` when the site runs on https | off |
+
+## Put it online
+
+Any host that runs Node.js and keeps files between restarts will work, for example a small VPS, Railway or Render with a disk. The database file must not be wiped on each deploy. Run `npm install`, `npm run setup` once, then `npm start`. Put it behind https and set `COOKIE_SECURE=1`.
+
+## Security built in
+
+- Passwords are stored as scrypt hashes, never as plain text. Login cookies are HttpOnly, and their session keys are stored hashed.
+- After 8 wrong passwords, that login is locked for 15 minutes.
+- Customers can only ever see their own orders. Employees can't open owner pages. Every rule is checked on the server, not just hidden in the page.
+- Changes are only accepted from the app's own pages, which blocks forms on other websites. Everything shown on a page is escaped, so typed-in text can't run as code.
+
+## Files
+
+```
+server.js            web server and all API routes
+lib/db.js            opens data/laundry.db and loads the price list
+lib/logic.js         order steps, totals, offers, order numbers
+lib/auth.js          passwords, login sessions, who can do what
+schema.sql           the database tables
+scripts/setup.js     npm run setup: creates the owner login
+public/              the pages: index, login, signup, account, track, staff
+public/css/style.css the 888 colours and layout
+public/js/           the page scripts (common.js is shared)
+tests/api.test.js    automatic checks (npm test)
+data/laundry.db      the database (starts with prices only)
+```
+
+## Later
+
+- SMS or WhatsApp updates when an order turns Ready (Mobitech or the WhatsApp Cloud API).
+- M-Pesa Express (STK push), so customers can pay from a prompt on their phone.
+- SMS codes at sign-up to prove a phone number belongs to the person.

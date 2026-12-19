@@ -1,0 +1,16 @@
+{
+  "name": "888-laundry-mart",
+  "version": "1.0.0",
+  "description": "888 Laundry Mart: customer bookings, order tracking and staff dashboard (HTML, CSS, JavaScript and SQLite)",
+  "type": "module",
+  "main": "server.js",
+  "engines": { "node": ">=22.13" },
+  "scripts": {
+    "start": "node --disable-warning=ExperimentalWarning server.js",
+    "setup": "node --disable-warning=ExperimentalWarning scripts/setup.js",
+    "test": "node --disable-warning=ExperimentalWarning --test tests/api.test.js"
+  },
+  "dependencies": {
+    "express": "^5.1.0"
+  }
+}

@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<title>My orders · 888 Laundry Mart</title>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#43338f">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Montserrat:wght@600;700;800&family=Kalam:wght@700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/css/style.css">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+</head>
+<body class="app">
+<header class="top"><div class="wrap"><a class="logo" href="/"><span class="logo-mark">888</span><span>888 Laundry Mart<small>Laundry pickup and delivery</small></span></a><nav id="nav" aria-label="Main"></nav></div></header>
+<main><div class="wrap">
+  <p id="booked" class="msg success" hidden role="status"></p>
+  <div class="page-head">
+    <div><h1 id="hi">My orders</h1><p>Your laundry, step by step. This page updates itself.</p></div>
+    <div class="row-btns"><button class="btn" type="button" id="refresh">Refresh</button><a class="btn pri" href="/#book">Book a pickup</a></div>
+  </div>
+  <section><h2>In progress</h2><div id="active"><p class="loading">Loading…</p></div></section>
+  <section id="offers-section" hidden><h2>Your offers</h2><div class="cards" id="offers"></div></section>
+  <section id="past-section" hidden><h2>Past orders</h2><div class="card flush"><div class="scroll"><table class="stack"><thead><tr><th>Order</th><th>Date</th><th>Items</th><th class="num">Total</th><th>Status</th></tr></thead><tbody id="past"></tbody></table></div></div></section>
+  <section><h2>My details</h2>
+    <form id="profile" class="card" style="max-width:680px" novalidate>
+      <div class="fields">
+        <label>Name<input name="name" data-field="name" required></label>
+        <label>Usual pickup location<input name="location"></label>
+        <label class="check full"><input type="checkbox" name="wantsOffers"> Tell me about offers and discounts</label>
+      </div>
+      <div class="row-btns" style="justify-content:space-between;margin-top:8px"><span class="small muted">Phone: <span id="phone"></span></span><button class="btn" type="submit">Save details</button></div>
+    </form>
+  </section>
+</div></main>
+<footer class="site"><div class="wrap">
+  <div class="cols">
+    <div><a class="logo" href="/"><span class="logo-mark">888</span><span>888 Laundry Mart<small>Laundry pickup and delivery</small></span></a><p>Laundry washed, dried, ironed and folded, picked up from your door and brought back. Free delivery.</p></div>
+    <div><b>Contact</b><p><a href="tel:+254769404327">0769 404 327</a></p><p>Zimmerman, Nairobi</p></div>
+    <div><b>Your laundry</b><p><a href="/#book">Book a pickup</a></p><p><a href="/account">My orders</a></p><p><a href="/track">Track an order</a></p></div>
+  </div>
+  <div class="base">© 888 Laundry Mart · Pay by M-Pesa or cash</div>
+</div></footer>
+<script type="module" src="/js/account.js"></script>
+</body>
+</html>

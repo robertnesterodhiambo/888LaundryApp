@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<title>Track an order · 888 Laundry Mart</title>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#43338f">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Montserrat:wght@600;700;800&family=Kalam:wght@700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/css/style.css">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+</head>
+<body class="app">
+<header class="top"><div class="wrap"><a class="logo" href="/"><span class="logo-mark">888</span><span>888 Laundry Mart<small>Laundry pickup and delivery</small></span></a><nav id="nav" aria-label="Main"></nav></div></header>
+<main><div class="wrap">
+  <div id="result" hidden></div>
+  <div id="ask" style="max-width:560px">
+    <h1>Track an order</h1>
+    <p class="muted">Have an account? <a href="/login">Log in</a> to see all your orders. Dropped laundry at the shop? Enter the order number from your receipt and your phone number.</p>
+    <form id="f" class="card" novalidate style="margin-top:18px">
+      <p class="msg form-msg" hidden role="alert"></p>
+      <div class="fields" style="grid-template-columns:minmax(0,1fr)">
+        <label>Order number<input name="number" placeholder="e.g. 191226-03" required></label>
+        <label>Phone number used for the order<input name="phone" type="tel" inputmode="tel" required></label>
+      </div>
+      <p style="margin:18px 0 0"><button class="btn pri lg block" type="submit">Show status</button></p>
+    </form>
+  </div>
+</div></main>
+<footer class="site"><div class="wrap">
+  <div class="cols">
+    <div><a class="logo" href="/"><span class="logo-mark">888</span><span>888 Laundry Mart<small>Laundry pickup and delivery</small></span></a><p>Laundry washed, dried, ironed and folded, picked up from your door and brought back. Free delivery.</p></div>
+    <div><b>Contact</b><p><a href="tel:+254769404327">0769 404 327</a></p><p>Zimmerman, Nairobi</p></div>
+    <div><b>Your laundry</b><p><a href="/#book">Book a pickup</a></p><p><a href="/account">My orders</a></p><p><a href="/track">Track an order</a></p></div>
+  </div>
+  <div class="base">© 888 Laundry Mart · Pay by M-Pesa or cash</div>
+</div></footer>
+<script type="module" src="/js/track.js"></script>
+</body>
+</html>

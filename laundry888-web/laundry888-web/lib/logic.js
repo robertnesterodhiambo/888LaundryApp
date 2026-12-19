@@ -1,0 +1,265 @@
+// Business rules: phone numbers, order steps, totals, offers, order numbers.
+import { tx } from './db.js';
+
+export const BUSINESS = {
+  name: process.env.BUSINESS_NAME || '888 Laundry Mart',
+  phone: process.env.BUSINESS_PHONE || '0769404327',
+  location: process.env.BUSINESS_LOCATION || 'Zimmerman, Nairobi',
+  basketMaxKg: 13,
+};
+
+// ---------- phone numbers ----------
+export function normalizePhone(raw) {
+  let d = String(raw || '').replace(/\D/g, '');
+  if (d.startsWith('254') && d.length === 12) d = '0' + d.slice(3);
+  else if (d.length === 9 && /^[17]/.test(d)) d = '0' + d;
+  return d;
+}
+export function validPhone(p) {
+  return /^0[17]\d{8}$/.test(p);
+}
+
+// ---------- time (the shop is in Nairobi, UTC+3, no daylight saving) ----------
+const NAIROBI_MS = 3 * 3600 * 1000;
+export const nowIso = () => new Date().toISOString();
+export function nairobiDate(d = new Date()) {           // 'YYYY-MM-DD'
+  return new Date(new Date(d).getTime() + NAIROBI_MS).toISOString().slice(0, 10);
+}
+export function nairobiNowLocal() {                     // 'YYYY-MM-DDTHH:MM'
+  return new Date(Date.now() + NAIROBI_MS).toISOString().slice(0, 16);
+}
+
+// ---------- order steps ----------
+export const STATUSES = {
+  pending: 'Pending', confirmed: 'Confirmed', picked_up: 'Picked up', in_queue: 'In queue',
+  spotting: 'Spotting', washing: 'Washing', drying: 'Drying', ready: 'Ready',
+  en_route: 'En route', completed: 'Completed', cancelled: 'Cancelled',
+};
+export const DELIVERY_FLOW = ['pending', 'confirmed', 'picked_up', 'in_queue', 'spotting', 'washing', 'drying', 'ready', 'en_route', 'completed'];
+export const DROP_FLOW = ['in_queue', 'spotting', 'washing', 'drying', 'ready', 'completed'];
+export const CLOSED = ['completed', 'cancelled'];
+
+export const flowOf = (service) => (service === 'delivery' ? DELIVERY_FLOW : DROP_FLOW);
+export function labelFor(service, status) {
+  if (status === 'completed') return service === 'delivery' ? 'Delivered' : 'Collected';
+  return STATUSES[status] || status;
+}
+export function nextStatus(o) {
+  const f = flowOf(o.service), i = f.indexOf(o.status);
+  return i >= 0 && i + 1 < f.length ? f[i + 1] : null;
+}
+export function previousStatus(o) {
+  const f = flowOf(o.service), i = f.indexOf(o.status);
+  return i > 0 ? f[i - 1] : null;
+}
+
+// ---------- offers ----------
+export function offerIsLive(o, day = nairobiDate()) {
+  return !!o.active && (!o.starts_on || o.starts_on <= day) && (!o.ends_on || o.ends_on >= day);
+}
+export function liveOffers(db) {
+  return db.prepare('SELECT * FROM offers WHERE active = 1 ORDER BY created_at DESC').all().filter((o) => offerIsLive(o));
+}
+export function offerSummary(o) {
+  const amount = o.kind === 'percent' ? `${o.value}% off` : `KSh ${o.value.toLocaleString('en-KE')} off`;
+  return amount + (o.min_total ? ` on orders over KSh ${o.min_total.toLocaleString('en-KE')}` : '');
+}
+export function discountFor(o, subtotal) {
+  if (subtotal < o.min_total) return 0;
+  const d = o.kind === 'percent' ? Math.round((subtotal * o.value) / 100) : o.value;
+  return Math.min(d, subtotal);
+}
+export function publicOffer(o) {
+  return { id: o.id, title: o.title, description: o.description, code: o.code, summary: offerSummary(o),
+    endsOn: o.ends_on, membersOnly: !!o.members_only };
+}
+
+// ---------- orders ----------
+export function lineAmount(l) {
+  return Math.round(l.price * l.qty);
+}
+
+/** Load an order with its lines, payments and history, and add totals and the step timeline. */
+export function loadOrder(db, where, ...args) {
+  const o = db.prepare(`SELECT o.*, c.name AS customer_name, c.phone AS customer_phone, c.code AS customer_code, c.location AS customer_location,
+      c.user_id AS customer_user_id, f.title AS offer_title
+    FROM orders o JOIN customers c ON c.id = o.customer_id LEFT JOIN offers f ON f.id = o.offer_id
+    WHERE ${where}`).get(...args);
+  if (!o) return null;
+  return decorate(db, o);
+}
+export function loadOrders(db, where = '1=1', args = [], order = 'o.created_at ASC') {
+  return db.prepare(`SELECT o.*, c.name AS customer_name, c.phone AS customer_phone, c.code AS customer_code, c.location AS customer_location,
+      c.user_id AS customer_user_id, f.title AS offer_title
+    FROM orders o JOIN customers c ON c.id = o.customer_id LEFT JOIN offers f ON f.id = o.offer_id
+    WHERE ${where} ORDER BY ${order}`).all(...args).map((o) => decorate(db, o));
+}
+
+function decorate(db, o) {
+  const lines = db.prepare('SELECT * FROM order_lines WHERE order_id = ? ORDER BY id').all(o.id);
+  const payments = db.prepare(`SELECT p.*, u.name AS by_name FROM payments p LEFT JOIN users u ON u.id = p.recorded_by
+    WHERE order_id = ? ORDER BY received_at`).all(o.id);
+  const events = db.prepare(`SELECT e.*, u.name AS by_name, u.role AS by_role FROM status_events e
+    LEFT JOIN users u ON u.id = e.by_user WHERE order_id = ? ORDER BY e.id`).all(o.id);
+  const subtotal = lines.reduce((a, l) => a + lineAmount(l), 0);
+  const total = Math.max(0, subtotal + o.delivery_fee - o.discount);
+  const paid = payments.reduce((a, p) => a + p.amount, 0);
+  const flow = flowOf(o.service);
+  const cur = flow.indexOf(o.status);
+  const times = {};
+  for (const e of events) times[e.status] = e.at;
+  return {
+    id: o.id, number: o.number, service: o.service, location: o.location,
+    pickupAt: o.pickup_at, deliverAt: o.deliver_at, status: o.status, statusLabel: labelFor(o.service, o.status),
+    deliveryFee: o.delivery_fee, discount: o.discount, offerTitle: o.offer_title, notes: o.notes, source: o.source,
+    createdAt: o.created_at, updatedAt: o.updated_at,
+    customer: { id: o.customer_id, name: o.customer_name, phone: o.customer_phone, code: o.customer_code, location: o.customer_location, hasAccount: o.customer_user_id != null },
+    lines: lines.map((l) => ({ priceId: l.price_id, name: l.name, unit: l.unit, price: l.price, qty: l.qty, amount: lineAmount(l) })),
+    payments: payments.map((p) => ({ amount: p.amount, method: p.method, code: p.code, at: p.received_at, by: p.by_name })),
+    history: events.map((e) => ({ status: e.status, label: labelFor(o.service, e.status), at: e.at,
+      by: e.by_name ? (e.by_role === 'customer' ? 'Customer (online)' : e.by_name) : '' })),
+    steps: o.status === 'cancelled' ? [] : flow.map((s, i) => ({ key: s, label: labelFor(o.service, s),
+      done: i < cur, current: i === cur, at: i <= cur ? times[s] || null : null })),
+    next: nextStatus(o), nextLabel: nextStatus(o) ? labelFor(o.service, nextStatus(o)) : null,
+    previous: previousStatus(o), closed: CLOSED.includes(o.status),
+    subtotal, total, paid, balance: Math.max(0, total - paid),
+    pieces: loadPieces(db, o.id),
+  };
+}
+
+// ---------- clothes count ----------
+export const PIECES = [
+  ['shirts', 'Shirts and tops', 'Everything worn on the upper body'],
+  ['trousers', 'Trousers and bottoms', 'Everything worn on the lower body'],
+  ['socks', 'Socks (pairs)', ''],
+  ['odd_socks', 'Odd socks', 'Single socks without a pair'],
+  ['towels', 'Towels', ''],
+  ['bedding', 'Bedding', 'Sheets, pillowcases, blankets'],
+  ['curtains', 'Curtains', ''],
+  ['duvets', 'Duvets', ''],
+  ['mats', 'Mats', ''],
+  ['shoes', 'Shoes (pairs)', ''],
+  ['bags', 'Bags', ''],
+  ['carpets', 'Carpets', ''],
+];
+const PIECE_KEYS = PIECES.map(([k]) => k);
+
+function loadPieces(db, orderId) {
+  const r = db.prepare(`SELECT p.counts, p.counted_at, u.name AS by FROM piece_counts p
+    LEFT JOIN users u ON u.id = p.counted_by WHERE p.order_id = ?`).get(orderId);
+  if (!r) return null;
+  let counts = {};
+  try { counts = JSON.parse(r.counts); } catch { /* keep empty */ }
+  const list = PIECES.filter(([k]) => counts[k] > 0).map(([key, label]) => ({ key, label, qty: counts[key] }));
+  return { counts, list, total: list.reduce((a, x) => a + x.qty, 0), at: r.counted_at, by: r.by || '' };
+}
+
+/** Clean a {key: number} object from a form. Returns null when nothing was counted. */
+export function readPieces(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const out = {};
+  for (const k of PIECE_KEYS) {
+    const v = raw[k];
+    if (v === '' || v == null) continue;
+    const n = Number(v);
+    if (!Number.isInteger(n) || n < 0 || n > 999) throw Object.assign(new Error('Counts must be whole numbers from 0 to 999.'), { field: 'piece_' + k, bad: true });
+    if (n > 0) out[k] = n;
+  }
+  return Object.keys(out).length ? out : null;
+}
+
+export function savePieces(db, orderId, counts, userId) {
+  if (!counts) { db.prepare('DELETE FROM piece_counts WHERE order_id = ?').run(orderId); return; }
+  db.prepare(`INSERT INTO piece_counts (order_id, counts, counted_by, counted_at) VALUES (?, ?, ?, ?)
+    ON CONFLICT(order_id) DO UPDATE SET counts = excluded.counts, counted_by = excluded.counted_by, counted_at = excluded.counted_at`)
+    .run(orderId, JSON.stringify(counts), userId, nowIso());
+}
+
+/** What a customer may see about their own order (no staff names). */
+export function customerView(o) {
+  const { history, payments, pieces, customer, ...rest } = o;
+  const { code, ...who } = customer; // the code name is for staff only
+  return { ...rest, customer: who, payments: payments.map(({ by, ...p }) => p), pieces: pieces && { list: pieces.list, total: pieces.total, at: pieces.at } };
+}
+
+function newNumber(db) {
+  const day = nairobiDate();
+  const prefix = `${day.slice(8, 10)}${day.slice(5, 7)}${day.slice(2, 4)}-`;
+  const row = db.prepare("SELECT number FROM orders WHERE number LIKE ? ORDER BY number DESC LIMIT 1").get(prefix + '%');
+  const n = row ? parseInt(row.number.slice(prefix.length), 10) + 1 : 1;
+  return prefix + String(n).padStart(2, '0');
+}
+
+/** quantities: [{price: priceRow, qty}] ; keepPrices: {priceId: price already charged} */
+function writeLines(db, orderId, quantities, keepPrices = {}) {
+  db.prepare('DELETE FROM order_lines WHERE order_id = ?').run(orderId);
+  const ins = db.prepare('INSERT INTO order_lines (order_id, price_id, name, unit, price, qty) VALUES (?, ?, ?, ?, ?, ?)');
+  for (const { price, qty } of quantities) {
+    ins.run(orderId, price.id, price.name, price.unit, keepPrices[price.id] ?? price.price, qty);
+  }
+}
+
+export function createOrder(db, { customerId, service, quantities, userId = null, source = 'staff', location = '',
+  pickupAt = null, deliverAt = null, deliveryFee = 0, discount = 0, offerId = null, notes = '', payment = null }) {
+  const status = service === 'drop' ? 'in_queue' : source === 'online' ? 'pending' : 'confirmed';
+  const deliv = service === 'delivery';
+  return tx(db, () => {
+    const now = nowIso();
+    const number = newNumber(db);
+    const r = db.prepare(`INSERT INTO orders (number, customer_id, service, location, pickup_at, deliver_at, status,
+        delivery_fee, discount, offer_id, notes, source, created_by, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+      number, customerId, service, deliv ? location : '', deliv ? pickupAt : null, deliv ? deliverAt : null, status,
+      deliv ? deliveryFee : 0, discount, offerId, notes, source, userId, now, now);
+    const id = Number(r.lastInsertRowid);
+    writeLines(db, id, quantities);
+    db.prepare('INSERT INTO status_events (order_id, status, at, by_user) VALUES (?, ?, ?, ?)').run(id, status, now, userId);
+    if (payment && payment.amount > 0) {
+      db.prepare('INSERT INTO payments (order_id, amount, method, code, received_at, recorded_by) VALUES (?, ?, ?, ?, ?, ?)')
+        .run(id, payment.amount, payment.method, payment.code || '', now, userId);
+    }
+    return number;
+  });
+}
+
+export function updateOrder(db, order, { service, location, pickupAt, deliverAt, deliveryFee, discount, notes, quantities }) {
+  const deliv = service === 'delivery';
+  tx(db, () => {
+    let status = order.status;
+    if (!CLOSED.includes(status) && !flowOf(service).includes(status)) status = flowOf(service)[0];
+    db.prepare(`UPDATE orders SET service = ?, location = ?, pickup_at = ?, deliver_at = ?, delivery_fee = ?,
+        discount = ?, notes = ?, status = ?, updated_at = ? WHERE id = ?`).run(
+      service, deliv ? location : '', deliv ? pickupAt : null, deliv ? deliverAt : null, deliv ? deliveryFee : 0,
+      discount, notes, status, nowIso(), order.id);
+    const keep = {};
+    for (const l of order.lines) if (l.priceId != null) keep[l.priceId] = l.price;
+    writeLines(db, order.id, quantities, keep);
+  });
+}
+
+export function setStatus(db, order, status, userId) {
+  if (!STATUSES[status] || status === order.status) return;
+  tx(db, () => {
+    const now = nowIso();
+    db.prepare('UPDATE orders SET status = ?, updated_at = ? WHERE id = ?').run(status, now, order.id);
+    db.prepare('INSERT INTO status_events (order_id, status, at, by_user) VALUES (?, ?, ?, ?)').run(order.id, status, now, userId);
+  });
+}
+
+/** What an employee may see about an order: the work, not the money. */
+export function employeeView(o) {
+  const { subtotal, total, paid, balance, payments, deliveryFee, discount, offerTitle, ...rest } = o;
+  return { ...rest, lines: o.lines.map(({ price, amount, ...l }) => l) };
+}
+
+export const EXPENSE_CATEGORIES = ['Rent', 'Water', 'Electricity', 'Detergent and supplies', 'Salaries', 'Transport', 'Repairs and machines', 'Other'];
+
+/** A customer code name: letters, numbers, spaces and - . _ ; up to 30 characters. '' clears it. */
+export function cleanCode(raw) {
+  const c = String(raw ?? '').trim().replace(/\s+/g, ' ');
+  if (!c) return '';
+  if (c.length > 30 || !/^[\p{L}\p{N}][\p{L}\p{N} ._-]*$/u.test(c)) {
+    throw Object.assign(new Error('Use up to 30 letters, numbers, spaces or - . _'), { field: 'code', bad: true });
+  }
+  return c;
+}

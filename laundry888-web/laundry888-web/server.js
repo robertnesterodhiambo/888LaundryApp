@@ -1,0 +1,620 @@
+// 888 Laundry Mart web server: serves the pages in public/ and the JSON API they use.
+import express from 'express';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { openDb, seedPrices } from './lib/db.js';
+import {
+  BUSINESS, normalizePhone, validPhone, nairobiDate, nowIso, STATUSES, CLOSED,
+  liveOffers, publicOffer, offerIsLive, discountFor, loadOrder, loadOrders, customerView, employeeView,
+  createOrder, updateOrder, setStatus, EXPENSE_CATEGORIES, PIECES, readPieces, savePieces, cleanCode,
+} from './lib/logic.js';
+import {
+  hashPassword, checkPassword, passwordProblem, startSession, endSession, loadUser, isStaff,
+  requireCustomer, requireStaff, requireOwner, sameOriginOnly, tooManyTries, noteFail, clearFails,
+} from './lib/auth.js';
+
+const here = dirname(fileURLToPath(import.meta.url));
+
+// ---------- small input helpers ----------
+class Bad extends Error {
+  constructor(message, field) { super(message); this.field = field; }
+}
+const text = (v, max = 200) => String(v ?? '').trim().slice(0, max);
+function money(v, field, { required = false } = {}) {
+  if (v === '' || v == null) { if (required) throw new Bad('Enter an amount.', field); return 0; }
+  const n = Number(v);
+  if (!Number.isFinite(n) || n < 0 || n > 10_000_000) throw new Bad('Enter a valid amount.', field);
+  return Math.round(n);
+}
+function dateOnly(v, field) {
+  const s = text(v, 10);
+  if (!s) return null;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s) || isNaN(Date.parse(s))) throw new Bad('Enter a valid date.', field);
+  return s;
+}
+function localDateTime(v, field) {
+  const s = text(v, 16);
+  if (!s) return null;
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(s) || isNaN(Date.parse(s))) throw new Bad('Enter a valid date and time.', field);
+  return s;
+}
+/** items: {priceId: qty} -> [{price, qty}] using the given price rows */
+function quantities(items, priceRows) {
+  const out = [];
+  for (const p of priceRows) {
+    const raw = items?.[p.id];
+    if (raw === '' || raw == null) continue;
+    const q = Number(raw);
+    if (!Number.isFinite(q) || q < 0 || q > 1000) throw new Bad(`Check the amount for ${p.name}.`, `item_${p.id}`);
+    if (p.unit === 'each' && !Number.isInteger(q)) throw new Bad(`${p.name} must be a whole number.`, `item_${p.id}`);
+    if (q > 0) out.push({ price: p, qty: Math.round(q * 100) / 100 });
+  }
+  if (!out.length) throw new Bad('Add at least one item.', 'items');
+  return out;
+}
+const subtotalOf = (qs) => qs.reduce((a, { price, qty }) => a + Math.round(price.price * qty), 0);
+
+export function createApp(db) {
+  const app = express();
+  app.disable('x-powered-by');
+  app.set('trust proxy', 1);
+  app.use(express.json({ limit: '100kb' }));
+  app.use((req, res, next) => {
+    res.set('X-Content-Type-Options', 'nosniff');
+    res.set('X-Frame-Options', 'DENY');
+    res.set('Referrer-Policy', 'same-origin');
+    next();
+  });
+  app.use(loadUser(db));
+  app.use('/api', sameOriginOnly);
+
+  // Pages for staff need a staff login; others are public files.
+  app.use(express.static(join(here, 'public'), { extensions: ['html'] }));
+
+  const api = express.Router();
+  app.use('/api', api);
+
+  const activePrices = () => db.prepare('SELECT * FROM prices WHERE active = 1 ORDER BY sort_order, name').all();
+  const priceDto = (p) => ({ id: p.id, name: p.name, price: p.price, unit: p.unit, note: p.note, sortOrder: p.sort_order, active: !!p.active });
+
+  // ---------------- public ----------------
+  api.get('/public', (req, res) => {
+    const member = !!req.user?.customer_id;
+    const offers = liveOffers(db);
+    res.json({
+      business: BUSINESS,
+      prices: activePrices().map(priceDto),
+      offers: offers.filter((o) => member || !o.members_only).map(publicOffer),
+      memberOffers: member ? 0 : offers.filter((o) => o.members_only).length,
+    });
+  });
+
+  api.get('/me', (req, res) => {
+    if (!req.user) return res.json({ user: null });
+    const u = req.user;
+    const customer = u.customer_id ? db.prepare('SELECT id, name, phone, location, wants_offers FROM customers WHERE id = ?').get(u.customer_id) : null;
+    res.json({
+      user: { name: u.name, username: u.username, role: u.role },
+      customer: customer && { name: customer.name, phone: customer.phone, location: customer.location, wantsOffers: !!customer.wants_offers },
+    });
+  });
+
+  api.post('/signup', (req, res) => {
+    const name = text(req.body.name, 100);
+    const phone = normalizePhone(req.body.phone);
+    const location = text(req.body.location);
+    const password = String(req.body.password ?? '');
+    const errors = {};
+    if (!name) errors.name = 'Enter your name.';
+    if (!validPhone(phone)) errors.phone = 'Enter a Kenyan mobile number, like 0712 345 678.';
+    else if (db.prepare('SELECT 1 FROM users WHERE username = ?').get(phone)) errors.phone = 'An account with this number already exists. Try logging in.';
+    const pwErr = passwordProblem(password, { username: phone, name });
+    if (pwErr) errors.password = pwErr;
+    if (Object.keys(errors).length) return res.status(400).json({ errors });
+    const userId = Number(db.prepare("INSERT INTO users (username, password_hash, role, name) VALUES (?, ?, 'customer', ?)")
+      .run(phone, hashPassword(password), name).lastInsertRowid);
+    // New accounts start with their own customer record. Walk-in orders with the same phone are not
+    // linked automatically, because the phone number isn't verified; the owner can link them.
+    db.prepare('INSERT INTO customers (user_id, name, phone, location, wants_offers) VALUES (?, ?, ?, ?, ?)')
+      .run(userId, name, phone, location, req.body.wantsOffers ? 1 : 0);
+    startSession(db, res, userId);
+    res.status(201).json({ ok: true, role: 'customer' });
+  });
+
+  api.post('/login', (req, res) => {
+    const raw = text(req.body.username, 60);
+    const phone = normalizePhone(raw);
+    const username = /^[\d\s+-]+$/.test(raw) && validPhone(phone) ? phone : raw.toLowerCase();
+    const key = 'login:' + username;
+    if (tooManyTries(key)) return res.status(429).json({ error: 'Too many tries. Wait 15 minutes and try again.' });
+    const u = db.prepare('SELECT * FROM users WHERE username = ? AND active = 1').get(username);
+    if (!u || !checkPassword(String(req.body.password ?? ''), u.password_hash)) {
+      noteFail(key);
+      return res.status(400).json({ error: 'Wrong phone number, username or password.' });
+    }
+    clearFails(key);
+    startSession(db, res, u.id);
+    res.json({ ok: true, role: u.role });
+  });
+
+  api.post('/logout', (req, res) => { endSession(db, req, res); res.json({ ok: true }); });
+
+  api.post('/track', (req, res) => {
+    const number = text(req.body.number, 20);
+    const phone = normalizePhone(req.body.phone);
+    const key = 'track:' + req.ip;
+    if (tooManyTries(key)) return res.status(429).json({ error: 'Too many tries. Wait 15 minutes and try again.' });
+    const o = number && validPhone(phone) ? loadOrder(db, 'o.number = ? AND c.phone = ?', number, phone) : null;
+    if (!o) { noteFail(key); return res.status(404).json({ error: "We couldn't find an order with that number and phone. Check both and try again." }); }
+    res.json({ order: customerView(o) });
+  });
+
+  // ---------------- customers ----------------
+  api.get('/my/orders', requireCustomer, (req, res) => {
+    const orders = loadOrders(db, 'o.customer_id = ?', [req.user.customer_id], 'o.created_at DESC').map(customerView);
+    res.json({ active: orders.filter((o) => !o.closed), past: orders.filter((o) => o.closed).slice(0, 30) });
+  });
+
+  api.get('/my/orders/:number', requireCustomer, (req, res) => {
+    const o = loadOrder(db, 'o.number = ? AND o.customer_id = ?', req.params.number, req.user.customer_id);
+    if (!o) return res.status(404).json({ error: 'Order not found.' });
+    res.json({ order: customerView(o) });
+  });
+
+  /** Reads a booking form. member = logged-in customer (may use members-only offers). */
+  function readBooking(b, member) {
+    const location = text(b.location);
+    if (!location) throw new Bad('Add the pickup location.', 'location');
+    const day = dateOnly(b.pickupDate, 'pickupDate');
+    if (!day) throw new Bad('Choose a pickup date.', 'pickupDate');
+    if (day < nairobiDate()) throw new Bad('Choose today or a later date.', 'pickupDate');
+    const time = text(b.pickupTime, 5);
+    if (time && !/^\d{2}:\d{2}$/.test(time)) throw new Bad('Enter a valid time.', 'pickupTime');
+    const qs = quantities(b.items, activePrices());
+    let offer = null, discount = 0;
+    const code = text(b.offerCode, 30).toUpperCase();
+    if (code) {
+      offer = db.prepare('SELECT * FROM offers WHERE code = ?').get(code);
+      if (!offer || !offerIsLive(offer)) throw new Bad("That promo code isn't valid right now.", 'offerCode');
+      if (offer.members_only && !member) throw new Bad('This offer is for account holders. Create a free account to use it.', 'offerCode');
+      const sub = subtotalOf(qs);
+      if (sub < offer.min_total) throw new Bad(`This offer needs an order of at least KSh ${offer.min_total.toLocaleString('en-KE')}.`, 'offerCode');
+      discount = discountFor(offer, sub);
+    }
+    return { location, pickupAt: `${day}T${time || '09:00'}`, quantities: qs, offerId: offer?.id ?? null, discount, notes: text(b.notes, 1000) };
+  }
+
+  api.post('/my/orders', requireCustomer, (req, res) => {
+    const d = readBooking(req.body, true);
+    db.prepare('UPDATE customers SET location = ? WHERE id = ?').run(d.location, req.user.customer_id);
+    const number = createOrder(db, { customerId: req.user.customer_id, service: 'delivery', userId: req.user.id, source: 'online', ...d });
+    res.status(201).json({ number });
+  });
+
+  // Booking without an account. The order can be followed on the Track page with its number and phone.
+  api.post('/book', (req, res) => {
+    if (req.user) return res.status(400).json({ error: 'You are logged in. Book from your account.' });
+    const key = 'book:' + req.ip;
+    if (tooManyTries(key)) return res.status(429).json({ error: 'Too many bookings from this device. Please call us on 0769 404 327.' });
+    const name = text(req.body.name, 100);
+    const phone = normalizePhone(req.body.phone);
+    if (!name) throw new Bad('Enter your name.', 'name');
+    if (!validPhone(phone)) throw new Bad('Enter a Kenyan mobile number, like 0712 345 678.', 'phone');
+    const d = readBooking(req.body, false);
+    // Reuse this phone's guest record if there is one. Never attach to an account: the phone isn't verified.
+    let c = db.prepare('SELECT id FROM customers WHERE phone = ? AND user_id IS NULL ORDER BY id DESC').get(phone);
+    if (c) db.prepare('UPDATE customers SET name = ?, location = ? WHERE id = ?').run(name, d.location, c.id);
+    else c = { id: Number(db.prepare('INSERT INTO customers (name, phone, location) VALUES (?, ?, ?)').run(name, phone, d.location).lastInsertRowid) };
+    noteFail(key); // counts bookings per device, to stop spam
+    const number = createOrder(db, { customerId: c.id, service: 'delivery', source: 'online', ...d });
+    res.status(201).json({ number, phone });
+  });
+
+  api.patch('/my/profile', requireCustomer, (req, res) => {
+    const name = text(req.body.name, 100);
+    if (!name) throw new Bad('Enter your name.', 'name');
+    db.prepare('UPDATE customers SET name = ?, location = ?, wants_offers = ? WHERE id = ?')
+      .run(name, text(req.body.location), req.body.wantsOffers ? 1 : 0, req.user.customer_id);
+    db.prepare('UPDATE users SET name = ? WHERE id = ?').run(name, req.user.id);
+    res.json({ ok: true });
+  });
+
+  // ---------------- staff ----------------
+  const staff = express.Router();
+  api.use('/staff', requireStaff, staff);
+  // Employees see the work (orders not yet delivered) but no money. The owner sees everything.
+  const isOwner = (req) => req.user.role === 'owner';
+  const shown = (req, o) => (isOwner(req) ? o : employeeView(o));
+  const notForEmployee = (req, o) => !isOwner(req) && o.closed;
+
+  staff.get('/orders', (req, res) => {
+    let f = text(req.query.filter, 10) || 'active';
+    if (!isOwner(req) && !['active', 'pending', 'ready'].includes(f)) f = 'active';
+    const q = text(req.query.q, 60);
+    const where = [], args = [];
+    if (q) { where.push('(o.number LIKE ? OR c.name LIKE ? OR c.phone LIKE ? OR c.code LIKE ?)'); args.push(`%${q}%`, `%${q}%`, `%${q}%`, `%${q}%`); }
+    if (f === 'active') where.push(`o.status NOT IN ('completed','cancelled')`);
+    if (f === 'pending') where.push(`o.status = 'pending'`);
+    if (f === 'ready') where.push(`o.status = 'ready'`);
+    if (f === 'done') where.push(`o.status IN ('completed','cancelled')`);
+    if (f === 'unpaid') where.push(`o.status <> 'cancelled'`);
+    let orders = loadOrders(db, where.join(' AND ') || '1=1', args, f === 'done' ? 'o.updated_at DESC' : 'o.created_at ASC');
+    if (f === 'unpaid') orders = orders.filter((o) => o.balance > 0);
+    if (f === 'done') orders = orders.slice(0, 100);
+    const count = (w) => db.prepare(`SELECT COUNT(*) n FROM orders WHERE ${w}`).get().n;
+    res.json({
+      orders: orders.map((o) => shown(req, o)),
+      counts: { active: count(`status NOT IN ('completed','cancelled')`), pending: count(`status = 'pending'`), ready: count(`status = 'ready'`) },
+    });
+  });
+
+  staff.get('/orders/:number', (req, res) => {
+    const o = loadOrder(db, 'o.number = ?', req.params.number);
+    if (!o || notForEmployee(req, o)) return res.status(404).json({ error: 'Order not found. Finished orders are only shown to the owner.' });
+    const statuses = Object.entries(STATUSES).filter(([key]) => isOwner(req) || key !== 'cancelled').map(([key, label]) => ({ key, label }));
+    res.json({ order: shown(req, o), statuses });
+  });
+
+  function readStaffOrder(b, priceRows) {
+    const name = text(b.name, 100);
+    const phone = normalizePhone(b.phone);
+    if (!name) throw new Bad("Enter the customer's name.", 'name');
+    if (!validPhone(phone)) throw new Bad('Enter a Kenyan mobile number, like 0712 345 678.', 'phone');
+    const service = b.service === 'drop' ? 'drop' : 'delivery';
+    const location = text(b.location);
+    if (service === 'delivery' && !location) throw new Bad('Add the pickup location.', 'location');
+    return {
+      name, phone, service, location,
+      pickupAt: localDateTime(b.pickupAt, 'pickupAt'), deliverAt: localDateTime(b.deliverAt, 'deliverAt'),
+      deliveryFee: money(b.deliveryFee, 'deliveryFee'), discount: money(b.discount, 'discount'),
+      notes: text(b.notes, 1000), quantities: quantities(b.items, priceRows),
+    };
+  }
+
+  staff.post('/orders', (req, res) => {
+    // A customer picked from the search box (by code name, name or phone).
+    let picked = null;
+    if (req.body.customerId) {
+      picked = db.prepare('SELECT * FROM customers WHERE id = ?').get(Number(req.body.customerId));
+      if (!picked) throw new Bad('That customer was not found. Search again.', 'customer');
+    }
+    const d = readStaffOrder(picked ? { ...req.body, name: picked.name, phone: picked.phone, location: text(req.body.location) || picked.location } : req.body, activePrices());
+    // Prefer the customer's account (so the order shows when they log in), else a walk-in record.
+    let c = picked || db.prepare('SELECT * FROM customers WHERE phone = ? AND user_id IS NOT NULL').get(d.phone)
+      || db.prepare('SELECT * FROM customers WHERE phone = ? ORDER BY id DESC').get(d.phone);
+    if (!c) {
+      // Only the owner adds new customers.
+      if (!isOwner(req)) throw new Bad("This phone number isn't on the customer list. Ask the owner to add the customer, or the customer can book on the website.", 'phone');
+      const id = db.prepare('INSERT INTO customers (name, phone, location) VALUES (?, ?, ?)').run(d.name, d.phone, d.location).lastInsertRowid;
+      c = { id: Number(id) };
+    }
+    let payment = null;
+    if (isOwner(req)) {
+      const amount = money(req.body.payAmount, 'payAmount');
+      if (amount > 0) {
+        const method = req.body.payMethod === 'cash' ? 'cash' : 'mpesa';
+        const code = text(req.body.payCode, 20).toUpperCase();
+        if (method === 'mpesa' && !code) throw new Bad('Add the M-Pesa code.', 'payCode');
+        payment = { amount, method, code };
+      }
+    } else {
+      d.deliveryFee = 0;
+      d.discount = 0;
+    }
+    const pieces = readPieces(req.body.pieces);
+    const number = createOrder(db, { customerId: c.id, ...d, userId: req.user.id, source: 'staff', payment });
+    if (pieces) savePieces(db, db.prepare('SELECT id FROM orders WHERE number = ?').get(number).id, pieces, req.user.id);
+    res.status(201).json({ number });
+  });
+
+  staff.put('/orders/:number', (req, res) => {
+    const o = loadOrder(db, 'o.number = ?', req.params.number);
+    if (!o || notForEmployee(req, o)) return res.status(404).json({ error: 'Order not found.' });
+    const usedIds = o.lines.map((l) => l.priceId).filter((x) => x != null);
+    const rows = db.prepare(`SELECT * FROM prices WHERE active = 1 OR id IN (${usedIds.map(() => '?').join(',') || 'NULL'}) ORDER BY sort_order, name`).all(...usedIds);
+    const d = readStaffOrder({ ...req.body, phone: o.customer.phone }, rows);
+    if (isOwner(req)) db.prepare('UPDATE customers SET name = ? WHERE id = ?').run(d.name, o.customer.id);
+    else { d.deliveryFee = o.deliveryFee; d.discount = o.discount; } // employees can't change money
+    updateOrder(db, o, d);
+    res.json({ number: o.number });
+  });
+
+  // Find a returning customer for a new order. Employees get a few matches, never the whole list,
+  // and only the last 3 digits of the phone; the owner sees full numbers.
+  staff.get('/customers/search', (req, res) => {
+    const q = text(req.query.q, 40);
+    if (q.length < 2) return res.json({ customers: [] });
+    const digits = q.replace(/\D/g, '');
+    const byPhone = digits.length >= 4;
+    const phoneLike = `%${(digits.startsWith('254') ? '0' + digits.slice(3) : digits)}%`;
+    const rows = db.prepare(`SELECT id, name, phone, code, location FROM customers
+      WHERE lower(code) = lower(?) OR code LIKE ? OR name LIKE ?${byPhone ? ' OR phone LIKE ?' : ''}
+      ORDER BY (lower(code) = lower(?)) DESC, (user_id IS NOT NULL) DESC, name LIMIT 8`)
+      .all(q, `%${q}%`, `%${q}%`, ...(byPhone ? [phoneLike] : []), q);
+    res.json({ customers: rows.map((c) => ({ id: c.id, name: c.name, code: c.code, location: c.location,
+      phone: isOwner(req) ? c.phone : '••• ••• ' + c.phone.slice(-3) })) });
+  });
+
+  // Set a customer's code name (employees and owner). Customers never see it.
+  staff.put('/customers/:id/code', (req, res) => {
+    const c = db.prepare('SELECT id FROM customers WHERE id = ?').get(Number(req.params.id));
+    if (!c) return res.status(404).json({ error: 'Customer not found.' });
+    const code = cleanCode(req.body.code);
+    if (code && db.prepare('SELECT 1 FROM customers WHERE lower(code) = lower(?) AND id <> ?').get(code, c.id))
+      throw new Bad('Another customer already has this code.', 'code');
+    db.prepare('UPDATE customers SET code = ? WHERE id = ?').run(code, c.id);
+    res.json({ ok: true, code });
+  });
+
+  // The list of pieces staff count (shirts, trousers, socks...).
+  staff.get('/pieces', (req, res) => res.json({ pieces: PIECES.map(([key, label, hint]) => ({ key, label, hint })) }));
+
+  staff.put('/orders/:number/pieces', (req, res) => {
+    const o = loadOrder(db, 'o.number = ?', req.params.number);
+    if (!o || notForEmployee(req, o)) return res.status(404).json({ error: 'Order not found.' });
+    savePieces(db, o.id, readPieces(req.body.pieces), req.user.id);
+    res.json({ order: shown(req, loadOrder(db, 'o.id = ?', o.id)) });
+  });
+
+  staff.post('/orders/:number/status', (req, res) => {
+    const o = loadOrder(db, 'o.number = ?', req.params.number);
+    if (!o) return res.status(404).json({ error: 'Order not found.' });
+    if (notForEmployee(req, o)) return res.status(404).json({ error: 'Order not found.' });
+    const a = req.body.action;
+    const target = a === 'next' ? o.next : a === 'back' ? o.previous : a === 'set' && STATUSES[req.body.status] ? req.body.status : null;
+    if (!target) throw new Bad('That step is not available for this order.', 'status');
+    if (target === 'cancelled' && !isOwner(req)) throw new Bad('Only the owner can cancel an order.', 'status');
+    setStatus(db, o, target, req.user.id);
+    const after = loadOrder(db, 'o.id = ?', o.id);
+    res.json({ order: notForEmployee(req, after) ? null : shown(req, after), finished: after.closed });
+  });
+
+  staff.post('/orders/:number/payments', requireOwner, (req, res) => {
+    const o = loadOrder(db, 'o.number = ?', req.params.number);
+    if (!o) return res.status(404).json({ error: 'Order not found.' });
+    const amount = money(req.body.amount, 'amount', { required: true });
+    if (amount <= 0) throw new Bad('Enter an amount above zero.', 'amount');
+    const method = req.body.method === 'cash' ? 'cash' : 'mpesa';
+    const code = text(req.body.code, 20).toUpperCase();
+    if (method === 'mpesa' && !code) throw new Bad('Add the M-Pesa code so the payment can be checked.', 'code');
+    db.prepare('INSERT INTO payments (order_id, amount, method, code, received_at, recorded_by) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(o.id, amount, method, code, nowIso(), req.user.id);
+    res.status(201).json({ order: loadOrder(db, 'o.id = ?', o.id) });
+  });
+
+  staff.get('/pickups', (req, res) => {
+    const all = req.query.all === '1';
+    const endToday = nairobiDate() + 'T23:59';
+    const due = (field) => (all ? '' : ` AND (o.${field} IS NULL OR o.${field} <= '${endToday}')`);
+    res.json({
+      now: new Date(Date.now() + 3 * 3600e3).toISOString().slice(0, 16),
+      collect: loadOrders(db, `o.service = 'delivery' AND o.status IN ('pending','confirmed')` + due('pickup_at'), [], 'o.pickup_at IS NULL, o.pickup_at').map((o) => shown(req, o)),
+      deliver: loadOrders(db, `o.service = 'delivery' AND o.status IN ('ready','en_route')` + due('deliver_at'), [], 'o.deliver_at IS NULL, o.deliver_at').map((o) => shown(req, o)),
+    });
+  });
+
+  // ---------------- owner ----------------
+  const owner = express.Router();
+  api.use('/owner', requireOwner, owner);
+
+  owner.get('/money', (req, res) => {
+    const today = nairobiDate();
+    const month = today.slice(0, 7);
+    const local = "date(p.received_at, '+3 hours')";
+    const sum = (w, ...a) => db.prepare(`SELECT COALESCE(SUM(amount),0) s FROM payments p WHERE ${w}`).get(...a).s;
+    const days = [];
+    for (let i = 13; i >= 0; i--) {
+      const d = nairobiDate(Date.now() - i * 86400e3);
+      days.push({ day: d, total: sum(`${local} = ?`, d) });
+    }
+    const owing = loadOrders(db, `o.status <> 'cancelled'`).filter((o) => o.balance > 0).sort((a, b) => b.balance - a.balance);
+    const show = req.query.show === 'month' ? 'month' : 'today';
+    const payments = db.prepare(`SELECT p.amount, p.method, p.code, p.received_at AS at, o.number, c.name AS customer, u.name AS by
+      FROM payments p JOIN orders o ON o.id = p.order_id JOIN customers c ON c.id = o.customer_id LEFT JOIN users u ON u.id = p.recorded_by
+      WHERE ${show === 'today' ? `${local} = ?` : `substr(${local},1,7) = ?`} ORDER BY p.received_at DESC`).all(show === 'today' ? today : month);
+    const spent = (w, ...a) => db.prepare(`SELECT COALESCE(SUM(amount),0) s FROM expenses WHERE ${w}`).get(...a).s;
+    const monthIn = sum(`substr(${local},1,7) = ?`, month);
+    const monthOut = spent('substr(spent_on,1,7) = ?', month);
+    res.json({
+      monthExpenses: monthOut, todayExpenses: spent('spent_on = ?', today), profit: monthIn - monthOut,
+      today: sum(`${local} = ?`, today),
+      month: monthIn,
+      monthMpesa: sum(`substr(${local},1,7) = ? AND method = 'mpesa'`, month),
+      monthCash: sum(`substr(${local},1,7) = ? AND method = 'cash'`, month),
+      days, owing: owing.map((o) => ({ number: o.number, customer: o.customer.name, status: o.statusLabel, balance: o.balance })),
+      owingTotal: owing.reduce((a, o) => a + o.balance, 0), payments, show,
+    });
+  });
+
+  owner.get('/customers', (req, res) => {
+    const q = text(req.query.q, 60);
+    const where = ['1=1'], args = [];
+    if (req.query.offers === '1') where.push('c.wants_offers = 1');
+    if (q) { where.push('(c.name LIKE ? OR c.phone LIKE ? OR c.code LIKE ?)'); args.push(`%${q}%`, `%${q}%`, `%${q}%`); }
+    const rows = db.prepare(`SELECT c.id, c.name, c.phone, c.code, c.location, c.wants_offers, c.user_id IS NOT NULL AS has_account,
+        (SELECT COUNT(*) FROM orders o WHERE o.customer_id = c.id) AS orders
+      FROM customers c WHERE ${where.join(' AND ')} ORDER BY c.name LIMIT 500`).all(...args);
+    res.json({
+      customers: rows.map((r) => ({ id: r.id, name: r.name, phone: r.phone, code: r.code, location: r.location, wantsOffers: !!r.wants_offers, hasAccount: !!r.has_account, orders: r.orders })),
+      withAccounts: db.prepare('SELECT COUNT(*) n FROM customers WHERE user_id IS NOT NULL').get().n,
+      optedIn: db.prepare('SELECT COUNT(*) n FROM customers WHERE wants_offers = 1').get().n,
+    });
+  });
+
+  function readCustomer(b, { phoneEditable = true } = {}) {
+    const name = text(b.name, 100);
+    if (!name) throw new Bad('Enter the name.', 'name');
+    const phone = normalizePhone(b.phone);
+    if (phoneEditable && !validPhone(phone)) throw new Bad('Enter a Kenyan mobile number, like 0712 345 678.', 'phone');
+    return { name, phone, location: text(b.location), wantsOffers: b.wantsOffers ? 1 : 0, code: cleanCode(b.code) };
+  }
+  const codeTaken = (code, id = 0) => code && db.prepare('SELECT 1 FROM customers WHERE lower(code) = lower(?) AND id <> ?').get(code, id);
+  owner.post('/customers', (req, res) => {
+    const c = readCustomer(req.body);
+    if (db.prepare('SELECT 1 FROM customers WHERE phone = ?').get(c.phone)) throw new Bad('A customer with this phone number is already on the list.', 'phone');
+    if (codeTaken(c.code)) throw new Bad('Another customer already has this code.', 'code');
+    db.prepare('INSERT INTO customers (name, phone, location, wants_offers, code) VALUES (?, ?, ?, ?, ?)').run(c.name, c.phone, c.location, c.wantsOffers, c.code);
+    res.status(201).json({ ok: true });
+  });
+  owner.put('/customers/:id', (req, res) => {
+    const cur = db.prepare('SELECT * FROM customers WHERE id = ?').get(Number(req.params.id));
+    if (!cur) return res.status(404).json({ error: 'Customer not found.' });
+    // A customer with an account logs in with their phone, so their phone isn't changed here.
+    const c = readCustomer(req.body, { phoneEditable: !cur.user_id });
+    const phone = cur.user_id ? cur.phone : c.phone;
+    if (phone !== cur.phone && db.prepare('SELECT 1 FROM customers WHERE phone = ? AND id <> ?').get(phone, cur.id)) throw new Bad('Another customer already uses this phone number.', 'phone');
+    if (codeTaken(c.code, cur.id)) throw new Bad('Another customer already has this code.', 'code');
+    db.prepare('UPDATE customers SET name = ?, phone = ?, location = ?, wants_offers = ?, code = ? WHERE id = ?').run(c.name, phone, c.location, c.wantsOffers, c.code, cur.id);
+    if (cur.user_id) db.prepare('UPDATE users SET name = ? WHERE id = ?').run(c.name, cur.user_id);
+    res.json({ ok: true });
+  });
+
+  // ---- expenses ----
+  owner.get('/expenses', (req, res) => {
+    const month = /^\d{4}-\d{2}$/.test(req.query.month || '') ? req.query.month : nairobiDate().slice(0, 7);
+    const rows = db.prepare(`SELECT e.*, u.name AS by FROM expenses e LEFT JOIN users u ON u.id = e.recorded_by
+      WHERE substr(e.spent_on,1,7) = ? ORDER BY e.spent_on DESC, e.id DESC`).all(month);
+    const byCategory = db.prepare(`SELECT category, SUM(amount) total FROM expenses WHERE substr(spent_on,1,7) = ? GROUP BY category ORDER BY total DESC`).all(month);
+    const takings = db.prepare(`SELECT COALESCE(SUM(amount),0) s FROM payments WHERE substr(date(received_at,'+3 hours'),1,7) = ?`).get(month).s;
+    const total = rows.reduce((a, r) => a + r.amount, 0);
+    res.json({
+      month, categories: EXPENSE_CATEGORIES, total, takings, profit: takings - total, byCategory,
+      expenses: rows.map((r) => ({ id: r.id, day: r.spent_on, category: r.category, description: r.description, amount: r.amount, method: r.method, by: r.by })),
+    });
+  });
+  owner.post('/expenses', (req, res) => {
+    const day = dateOnly(req.body.day, 'day') || nairobiDate();
+    if (day > nairobiDate()) throw new Bad("The date can't be in the future.", 'day');
+    const category = text(req.body.category, 40);
+    if (!category) throw new Bad('Choose a category.', 'category');
+    const amount = money(req.body.amount, 'amount', { required: true });
+    if (amount <= 0) throw new Bad('Enter an amount above zero.', 'amount');
+    const method = ['mpesa', 'cash', 'bank'].includes(req.body.method) ? req.body.method : 'cash';
+    db.prepare('INSERT INTO expenses (spent_on, category, description, amount, method, recorded_by) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(day, category, text(req.body.description, 200), amount, method, req.user.id);
+    res.status(201).json({ ok: true });
+  });
+  owner.delete('/expenses/:id', (req, res) => {
+    const r = db.prepare('DELETE FROM expenses WHERE id = ?').run(Number(req.params.id));
+    if (!r.changes) return res.status(404).json({ error: 'Not found.' });
+    res.json({ ok: true });
+  });
+
+  // Link a walk-in customer's orders to an account, after checking in person that the phone is theirs.
+  owner.post('/customers/:id/link', (req, res) => {
+    const walkIn = db.prepare('SELECT * FROM customers WHERE id = ? AND user_id IS NULL').get(Number(req.params.id));
+    if (!walkIn) throw new Bad('Choose a walk-in customer without an account.', 'id');
+    const acct = db.prepare('SELECT * FROM customers WHERE phone = ? AND user_id IS NOT NULL').get(walkIn.phone);
+    if (!acct) throw new Bad('No account uses this phone number yet.', 'id');
+    db.prepare('UPDATE orders SET customer_id = ? WHERE customer_id = ?').run(acct.id, walkIn.id);
+    db.prepare('DELETE FROM customers WHERE id = ?').run(walkIn.id);
+    res.json({ ok: true });
+  });
+
+  owner.get('/prices', (req, res) => {
+    res.json({ prices: db.prepare('SELECT * FROM prices ORDER BY sort_order, name').all().map(priceDto) });
+  });
+  function readPrice(b) {
+    const name = text(b.name, 80);
+    if (!name) throw new Bad('Enter a name.', 'name');
+    return [name, money(b.price, 'price', { required: true }), b.unit === 'kg' ? 'kg' : 'each', text(b.note, 120),
+      Math.max(0, Math.round(Number(b.sortOrder) || 0)), b.active === false ? 0 : 1];
+  }
+  owner.post('/prices', (req, res) => {
+    db.prepare('INSERT INTO prices (name, price, unit, note, sort_order, active) VALUES (?, ?, ?, ?, ?, ?)').run(...readPrice(req.body));
+    res.status(201).json({ ok: true });
+  });
+  owner.put('/prices/:id', (req, res) => {
+    const r = db.prepare('UPDATE prices SET name = ?, price = ?, unit = ?, note = ?, sort_order = ?, active = ? WHERE id = ?')
+      .run(...readPrice(req.body), Number(req.params.id));
+    if (!r.changes) return res.status(404).json({ error: 'Not found.' });
+    res.json({ ok: true });
+  });
+
+  owner.get('/offers', (req, res) => {
+    const used = db.prepare('SELECT COUNT(*) n FROM orders WHERE offer_id = ?');
+    res.json({ offers: db.prepare('SELECT * FROM offers ORDER BY created_at DESC').all().map((o) => ({
+      ...publicOffer(o), kind: o.kind, value: o.value, minTotal: o.min_total, startsOn: o.starts_on, active: !!o.active,
+      live: offerIsLive(o), used: used.get(o.id).n })) });
+  });
+  function readOffer(b, id = null) {
+    const title = text(b.title, 100);
+    if (!title) throw new Bad('Enter a title.', 'title');
+    const code = text(b.code, 30).toUpperCase().replace(/\s+/g, '');
+    if (code && db.prepare('SELECT 1 FROM offers WHERE code = ? AND id IS NOT ?').get(code, id)) throw new Bad('Another offer already uses this code.', 'code');
+    const kind = b.kind === 'fixed' ? 'fixed' : 'percent';
+    const value = money(b.value, 'value', { required: true });
+    if (kind === 'percent' && value > 100) throw new Bad("A percentage can't be more than 100.", 'value');
+    const startsOn = dateOnly(b.startsOn, 'startsOn'), endsOn = dateOnly(b.endsOn, 'endsOn');
+    if (startsOn && endsOn && endsOn < startsOn) throw new Bad('The end date is before the start date.', 'endsOn');
+    return [title, text(b.description, 500), code, kind, value, money(b.minTotal, 'minTotal'), b.membersOnly ? 1 : 0, startsOn, endsOn, b.active === false ? 0 : 1];
+  }
+  owner.post('/offers', (req, res) => {
+    db.prepare(`INSERT INTO offers (title, description, code, kind, value, min_total, members_only, starts_on, ends_on, active)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(...readOffer(req.body));
+    res.status(201).json({ ok: true });
+  });
+  owner.put('/offers/:id', (req, res) => {
+    const id = Number(req.params.id);
+    const r = db.prepare(`UPDATE offers SET title = ?, description = ?, code = ?, kind = ?, value = ?, min_total = ?,
+      members_only = ?, starts_on = ?, ends_on = ?, active = ? WHERE id = ?`).run(...readOffer(req.body, id), id);
+    if (!r.changes) return res.status(404).json({ error: 'Not found.' });
+    res.json({ ok: true });
+  });
+
+  owner.get('/staff', (req, res) => {
+    res.json({ staff: db.prepare(`SELECT id, username, name, role, active FROM users WHERE role IN ('staff','owner') ORDER BY role DESC, name`).all()
+      .map((u) => ({ ...u, active: !!u.active })) });
+  });
+  owner.post('/staff', (req, res) => {
+    const username = text(req.body.username, 40).toLowerCase();
+    const name = text(req.body.name, 100);
+    if (!/^[a-z][a-z0-9._-]{2,39}$/.test(username)) throw new Bad('Use 3–40 letters or numbers, starting with a letter.', 'username');
+    if (!name) throw new Bad('Enter their name.', 'name');
+    if (db.prepare('SELECT 1 FROM users WHERE username = ?').get(username)) throw new Bad('That username is taken.', 'username');
+    const pw = String(req.body.password ?? '');
+    const pwErr = passwordProblem(pw, { username, name });
+    if (pwErr) throw new Bad(pwErr, 'password');
+    db.prepare("INSERT INTO users (username, password_hash, role, name) VALUES (?, ?, 'staff', ?)").run(username, hashPassword(pw), name);
+    res.status(201).json({ ok: true });
+  });
+  owner.put('/staff/:id', (req, res) => {
+    const u = db.prepare("SELECT * FROM users WHERE id = ? AND role = 'staff'").get(Number(req.params.id));
+    if (!u) return res.status(404).json({ error: 'Employee not found.' });
+    if (typeof req.body.active === 'boolean') {
+      db.prepare('UPDATE users SET active = ? WHERE id = ?').run(req.body.active ? 1 : 0, u.id);
+      if (!req.body.active) db.prepare('DELETE FROM sessions WHERE user_id = ?').run(u.id);
+    }
+    if (req.body.password) {
+      const pwErr = passwordProblem(String(req.body.password), { username: u.username, name: u.name });
+      if (pwErr) throw new Bad(pwErr, 'password');
+      db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hashPassword(String(req.body.password)), u.id);
+      db.prepare('DELETE FROM sessions WHERE user_id = ?').run(u.id);
+    }
+    res.json({ ok: true });
+  });
+
+  api.use((req, res) => res.status(404).json({ error: 'Not found.' }));
+
+  // Errors: validation problems become 400 with the field name; anything else is logged.
+  app.use((err, req, res, _next) => {
+    if (err instanceof Bad || err.bad) return res.status(400).json({ error: err.message, field: err.field });
+    if (err.type === 'entity.parse.failed') return res.status(400).json({ error: 'Bad request.' });
+    console.error(err);
+    res.status(500).json({ error: 'Something went wrong. Please try again.' });
+  });
+
+  return app;
+}
+
+// Start the server when run directly (npm start).
+if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+  const db = openDb();
+  seedPrices(db);
+  const hasOwner = db.prepare("SELECT 1 FROM users WHERE role = 'owner'").get();
+  const port = Number(process.env.PORT) || 3000;
+  createApp(db).listen(port, () => {
+    console.log(`${BUSINESS.name} is running: http://localhost:${port}`);
+    if (!hasOwner) console.log('No owner login yet. Stop the server and run: npm run setup');
+  });
+}

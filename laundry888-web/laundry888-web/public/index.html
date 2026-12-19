@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<title>888 Laundry Mart · Laundry pickup and delivery in Zimmerman</title>
+<meta name="description" content="888 Laundry Mart: baskets from KSh 600, wash, fold and iron KSh 100 per kg, duvets, curtains and carpets. Free pickup and delivery. Book online and track every step.">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#43338f">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Montserrat:wght@600;700;800&family=Kalam:wght@700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/css/style.css">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+</head>
+<body>
+<header class="top"><div class="wrap"><a class="logo" href="/"><span class="logo-mark">888</span><span>888 Laundry Mart<small>Laundry pickup and delivery</small></span></a><nav id="nav" aria-label="Main"></nav></div></header>
+<section class="hero"><div class="wrap">
+  <div class="grid">
+    <div>
+      <span class="eyebrow">Free pickup and delivery · Zimmerman, Nairobi</span>
+      <h1>Fresh, folded laundry. Picked up from your door.</h1>
+      <p class="lead">Book online in a minute. We collect, wash, dry and iron, then bring it back, and you can follow every step from your phone.</p>
+      <div class="row-btns"><a class="btn white lg round" href="#book">Book a pickup</a><a class="btn ghost-light lg round" href="#prices">See prices</a></div>
+      <div class="facts"><span data-i="truck">Free delivery</span><span data-i="wallet">M-Pesa or cash</span><span data-i="clock">Live order tracking</span></div>
+    </div>
+    <div class="price-wrap" id="prices">
+      <div class="price-card">
+        <h2>Our prices</h2>
+        <p class="small" style="color:#6a6784;margin-bottom:6px">In Kenya shillings. A basket holds up to 13 kg.</p>
+        <div id="price-rows"><p class="small" style="color:#6a6784">Loading prices…</p></div>
+      </div>
+      <div class="stamp">Free<br>Delivery</div>
+    </div>
+  </div>
+</div></section>
+
+<section class="band" id="how" style="margin-top:0"><div class="wrap">
+  <div class="section-head"><h2>How it works</h2><p>Four simple steps, and you can see each one from your account.</p></div>
+  <div class="how">
+    <div><span class="ic" data-i="calendar"></span><b>Book online</b><p>Choose a day and time, and tell us what you have.</p></div>
+    <div><span class="ic" data-i="truck"></span><b>We pick up</b><p>Our team collects from your door, free of charge.</p></div>
+    <div><span class="ic" data-i="shirt"></span><b>We clean</b><p>Stains spotted, then washed, dried and ironed with care.</p></div>
+    <div><span class="ic" data-i="check"></span><b>We deliver</b><p>Fresh and folded, back to you. Pay by M-Pesa or cash.</p></div>
+  </div>
+</div></section>
+
+<main style="padding-top:0"><div class="wrap">
+  <section id="offers-section" hidden><div class="section-head"><h2>Offers</h2></div><div class="cards" id="offers"></div></section>
+
+  <section id="book">
+    <div class="section-head"><h2>Book a free pickup</h2><p>We weigh at the shop, so the final price may change a little.</p></div>
+    <div id="done" hidden></div>
+    <p id="book-staff" hidden class="msg">You're logged in as staff. <a href="/staff#new">Enter a new order</a> from the staff dashboard.</p>
+
+    <form id="book-form" class="two" hidden novalidate>
+      <div>
+        <p class="msg form-msg" hidden role="alert"></p>
+        <div id="guest-note" class="msg" hidden style="display:flex;gap:12px;align-items:flex-start;background:var(--warn-soft);border-color:color-mix(in srgb,var(--warn) 30%,transparent)">
+          <span data-i="sparkle" style="color:var(--warn);margin-top:2px"></span>
+          <div><b>Booking without an account?</b> That's fine, but you'll miss member offers and discounts, and you'll need your order number to track it.
+          <a href="/signup">Create a free account</a> or <a href="/login?next=/%23book">log in</a> to get them.</div>
+        </div>
+        <div class="card">
+          <p class="small muted" style="margin-bottom:14px" id="who-line">Booking as <b id="who" style="color:var(--ink)"></b></p>
+          <div class="fields" id="guest-fields" hidden style="margin-bottom:16px">
+            <label>Your name<input name="name" data-field="name" autocomplete="name"></label>
+            <label>Phone number<input name="phone" data-field="phone" type="tel" inputmode="tel" autocomplete="tel" placeholder="07..."></label>
+          </div>
+          <div class="fields">
+            <label class="full">Pickup location<input name="location" data-field="location" placeholder="Estate, building, house number" required></label>
+            <label>Pickup date<input name="pickupDate" data-field="pickupDate" type="date" required></label>
+            <label>Pickup time<input name="pickupTime" data-field="pickupTime" type="time"></label>
+          </div>
+        </div>
+        <h3 style="margin-top:24px">What are we washing?</h3>
+        <div id="items" class="group" data-field="items"></div>
+        <div class="card" style="margin-top:6px">
+          <div class="fields">
+            <label class="full">Anything we should know?<textarea name="notes" rows="3" placeholder="Stains, delicate items, best delivery time"></textarea></label>
+            <label>Promo code<input name="offerCode" data-field="offerCode" autocapitalize="characters" placeholder="Optional"></label>
+          </div>
+        </div>
+      </div>
+      <aside class="sum">
+        <h3 style="color:#fff;margin-bottom:10px">Your booking</h3>
+        <div id="lines"></div>
+        <div class="line"><span>Pickup and delivery</span><span>Free</span></div>
+        <div class="line tot"><span>Estimate</span><span id="tot">KSh 0</span></div>
+        <p class="small" style="opacity:.85;margin-top:8px">Promo discounts are applied when you book.</p>
+        <button class="btn white round lg block" style="margin-top:8px" type="submit">Book pickup</button>
+      </aside>
+    </form>
+  </section>
+</div></main>
+<footer class="site"><div class="wrap">
+  <div class="cols">
+    <div><a class="logo" href="/"><span class="logo-mark">888</span><span>888 Laundry Mart<small>Laundry pickup and delivery</small></span></a><p>Laundry washed, dried, ironed and folded, picked up from your door and brought back. Free delivery.</p></div>
+    <div><b>Contact</b><p><a href="tel:+254769404327">0769 404 327</a></p><p>Zimmerman, Nairobi</p></div>
+    <div><b>Your laundry</b><p><a href="/#book">Book a pickup</a></p><p><a href="/account">My orders</a></p><p><a href="/track">Track an order</a></p></div>
+  </div>
+  <div class="base">© 888 Laundry Mart · Pay by M-Pesa or cash</div>
+</div></footer>
+<script type="module" src="/js/home.js"></script>
+</body>
+</html>

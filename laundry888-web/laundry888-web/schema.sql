@@ -1,0 +1,130 @@
+-- 888 Laundry Mart database (SQLite)
+-- Money is stored in whole Kenyan shillings. Times are ISO strings in UTC,
+-- except pickup_at / deliver_at, which are the shop's local time (Africa/Nairobi).
+
+PRAGMA foreign_keys = ON;
+
+CREATE TABLE IF NOT EXISTS users (
+  id            INTEGER PRIMARY KEY,
+  username      TEXT    NOT NULL UNIQUE,            -- customers: phone 07XXXXXXXX; staff: a username
+  password_hash TEXT    NOT NULL,
+  role          TEXT    NOT NULL CHECK (role IN ('customer', 'staff', 'owner')),
+  name          TEXT    NOT NULL,
+  active        INTEGER NOT NULL DEFAULT 1,
+  created_at    TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+
+CREATE TABLE IF NOT EXISTS sessions (
+  token      TEXT PRIMARY KEY,                      -- stored as a SHA-256 hash, never the raw cookie
+  user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  expires_at TEXT    NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS customers (
+  id           INTEGER PRIMARY KEY,
+  user_id      INTEGER UNIQUE REFERENCES users(id) ON DELETE SET NULL,  -- NULL = walk-in without an account
+  name         TEXT    NOT NULL,
+  phone        TEXT    NOT NULL,
+  location     TEXT    NOT NULL DEFAULT '',
+  wants_offers INTEGER NOT NULL DEFAULT 0,
+  code         TEXT    NOT NULL DEFAULT '',          -- staff-only code name, e.g. MAMA-JOY (never shown to the customer)
+  created_at   TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+CREATE INDEX IF NOT EXISTS customers_phone ON customers(phone);
+
+CREATE TABLE IF NOT EXISTS prices (
+  id         INTEGER PRIMARY KEY,
+  name       TEXT    NOT NULL,
+  price      INTEGER NOT NULL CHECK (price >= 0),
+  unit       TEXT    NOT NULL DEFAULT 'each' CHECK (unit IN ('each', 'kg')),
+  note       TEXT    NOT NULL DEFAULT '',
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  active     INTEGER NOT NULL DEFAULT 1
+);
+
+CREATE TABLE IF NOT EXISTS offers (
+  id           INTEGER PRIMARY KEY,
+  title        TEXT    NOT NULL,
+  description  TEXT    NOT NULL DEFAULT '',
+  code         TEXT    NOT NULL DEFAULT '',          -- '' = announcement only, no promo code
+  kind         TEXT    NOT NULL DEFAULT 'percent' CHECK (kind IN ('percent', 'fixed')),
+  value        INTEGER NOT NULL DEFAULT 0,
+  min_total    INTEGER NOT NULL DEFAULT 0,
+  members_only INTEGER NOT NULL DEFAULT 1,
+  starts_on    TEXT,                                 -- YYYY-MM-DD, NULL = no start limit
+  ends_on      TEXT,                                 -- YYYY-MM-DD, NULL = no end limit
+  active       INTEGER NOT NULL DEFAULT 1,
+  created_at   TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS offers_code ON offers(code) WHERE code <> '';
+
+CREATE TABLE IF NOT EXISTS orders (
+  id           INTEGER PRIMARY KEY,
+  number       TEXT    NOT NULL UNIQUE,              -- DDMMYY-NN
+  customer_id  INTEGER NOT NULL REFERENCES customers(id),
+  service      TEXT    NOT NULL CHECK (service IN ('delivery', 'drop')),
+  location     TEXT    NOT NULL DEFAULT '',
+  pickup_at    TEXT,
+  deliver_at   TEXT,
+  status       TEXT    NOT NULL,
+  delivery_fee INTEGER NOT NULL DEFAULT 0,
+  discount     INTEGER NOT NULL DEFAULT 0,
+  offer_id     INTEGER REFERENCES offers(id) ON DELETE SET NULL,
+  notes        TEXT    NOT NULL DEFAULT '',
+  source       TEXT    NOT NULL DEFAULT 'staff' CHECK (source IN ('staff', 'online')),
+  created_by   INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_at   TEXT    NOT NULL,
+  updated_at   TEXT    NOT NULL
+);
+CREATE INDEX IF NOT EXISTS orders_status ON orders(status);
+CREATE INDEX IF NOT EXISTS orders_customer ON orders(customer_id);
+
+CREATE TABLE IF NOT EXISTS order_lines (
+  id       INTEGER PRIMARY KEY,
+  order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+  price_id INTEGER REFERENCES prices(id) ON DELETE SET NULL,
+  name     TEXT    NOT NULL,
+  unit     TEXT    NOT NULL,
+  price    INTEGER NOT NULL,                         -- price charged on this order (kept if the list price changes)
+  qty      REAL    NOT NULL CHECK (qty > 0)
+);
+
+CREATE TABLE IF NOT EXISTS payments (
+  id          INTEGER PRIMARY KEY,
+  order_id    INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+  amount      INTEGER NOT NULL CHECK (amount > 0),
+  method      TEXT    NOT NULL CHECK (method IN ('mpesa', 'cash')),
+  code        TEXT    NOT NULL DEFAULT '',
+  received_at TEXT    NOT NULL,
+  recorded_by INTEGER REFERENCES users(id) ON DELETE SET NULL
+);
+
+CREATE TABLE IF NOT EXISTS status_events (
+  id       INTEGER PRIMARY KEY,
+  order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+  status   TEXT    NOT NULL,
+  at       TEXT    NOT NULL,
+  by_user  INTEGER REFERENCES users(id) ON DELETE SET NULL
+);
+
+-- Shop expenses (owner only): rent, water, detergent, salaries and so on.
+CREATE TABLE IF NOT EXISTS expenses (
+  id          INTEGER PRIMARY KEY,
+  spent_on    TEXT    NOT NULL,                      -- YYYY-MM-DD (Nairobi date)
+  category    TEXT    NOT NULL,
+  description TEXT    NOT NULL DEFAULT '',
+  amount      INTEGER NOT NULL CHECK (amount > 0),
+  method      TEXT    NOT NULL DEFAULT 'cash' CHECK (method IN ('mpesa', 'cash', 'bank')),
+  recorded_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_at  TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+CREATE INDEX IF NOT EXISTS expenses_day ON expenses(spent_on);
+
+-- Clothes count for an order, entered by staff when the laundry is received.
+-- counts is JSON like {"shirts": 12, "trousers": 5, ...}
+CREATE TABLE IF NOT EXISTS piece_counts (
+  order_id   INTEGER PRIMARY KEY REFERENCES orders(id) ON DELETE CASCADE,
+  counts     TEXT    NOT NULL,
+  counted_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  counted_at TEXT    NOT NULL
+);

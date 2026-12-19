@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<title>Create an account · 888 Laundry Mart</title>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#43338f">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Montserrat:wght@600;700;800&family=Kalam:wght@700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/css/style.css">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+</head>
+<body>
+<header class="top"><div class="wrap"><a class="logo" href="/"><span class="logo-mark">888</span><span>888 Laundry Mart<small>Laundry pickup and delivery</small></span></a><nav id="nav" aria-label="Main"></nav></div></header>
+<div class="auth">
+  <div class="side-art"><h2>Laundry made easy</h2><p style="opacity:.9">Book online, then follow your laundry from pickup to delivery.</p><ul><li><span data-i="calendar"></span>Book a pickup in a minute</li><li><span data-i="clock"></span>See every step: picked up, washing, ready, on the way</li><li><span data-i="tag"></span>Member-only offers and discounts</li><li><span data-i="truck"></span>Free pickup and delivery</li></ul></div>
+  <div class="form-side"><div class="form-box">
+    <h1>Create your account</h1>
+    <p class="muted">It's free and takes a minute.</p>
+    <form id="f" novalidate style="margin-top:22px">
+      <p class="msg form-msg" hidden role="alert"></p>
+      <div class="fields">
+        <label class="full">Your name<input name="name" data-field="name" autocomplete="name" required></label>
+        <label class="full">Phone number<input name="phone" data-field="phone" type="tel" inputmode="tel" autocomplete="tel" placeholder="07..." required></label>
+        <label class="full">Usual pickup location<input name="location" autocomplete="street-address" placeholder="Estate, building, house number"></label>
+        <label class="full">Password<input name="password" data-field="password" type="password" autocomplete="new-password" required>
+          <span class="form-note" style="display:block;margin-top:6px;font-weight:400">At least 8 characters, not only numbers.</span></label>
+        <label class="check full"><input type="checkbox" name="wantsOffers" checked> Tell me about offers and discounts</label>
+      </div>
+      <p style="margin-top:18px"><button class="btn pri lg block" type="submit">Create account</button></p>
+      <p class="small muted" style="text-align:center">Already have an account? <a href="/login">Log in</a></p>
+    </form>
+  </div></div>
+</div>
+<script type="module" src="/js/signup.js"></script>
+</body>
+</html>
