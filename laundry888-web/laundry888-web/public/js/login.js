@@ -1,4 +1,4 @@
-import { $, api, session, showErrors, clearErrors } from './common.js';
+import { $, api, session, showErrors, clearErrors, passwordToggles } from './common.js';
 
 const me = await session();
 // Only go back to one of our own pages after logging in.
@@ -8,6 +8,7 @@ const home = (role) => (role === 'customer' ? '/account' : '/staff');
 if (me.user) location.replace(safeNext || home(me.user.role));
 
 const form = $('#f');
+passwordToggles(form);
 form.addEventListener('submit', async (e) => {
   e.preventDefault();
   clearErrors(form);

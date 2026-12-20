@@ -126,7 +126,7 @@ export async function session() {
   const nav = $('#nav');
   if (nav) {
     const u = me.user;
-    const links = !u ? [['/#prices', 'Prices', 'hide-sm'], ['/#how', 'How it works', 'hide-sm'], ['/track', 'Track order', 'hide-sm'], ['/login', 'Log in'], ['/signup', 'Book a pickup', 'cta']]
+    const links = !u ? [['/#prices', 'Prices', 'hide-sm'], ['/#how', 'How it works', 'hide-sm'], ['/track', 'Track'], ['/login', 'Log in'], ['/#book', 'Book a pickup', 'cta']]
       : u.role === 'customer' ? [['/account', 'My orders'], ['/#book', 'Book a pickup', 'cta']]
       : [['/staff', 'Staff dashboard', 'cta']];
     nav.innerHTML = links.map(([href, label, cls]) => `<a href="${href}"${cls ? ` class="${cls}"` : ''}>${esc(label)}</a>`).join('') +
@@ -251,4 +251,29 @@ export function firstOpenDay(hours, now) {
 export const timeLabel = (t) => {
   const h = Number(t.slice(0, 2)), m = t.slice(3);
   return `${h % 12 || 12}:${m} ${h < 12 ? 'am' : 'pm'}`;
+};
+
+/** Adds a Show/Hide button to password boxes on the page. */
+export function passwordToggles(root = document) {
+  for (const input of $$('input[type=password]', root)) {
+    const wrap = document.createElement('div');
+    wrap.className = 'pw';
+    input.replaceWith(wrap);
+    wrap.append(input);
+    const b = document.createElement('button');
+    b.type = 'button'; b.className = 'pw-btn'; b.textContent = 'Show';
+    b.setAttribute('aria-label', 'Show password');
+    b.addEventListener('click', () => {
+      const show = input.type === 'password';
+      input.type = show ? 'text' : 'password';
+      b.textContent = show ? 'Hide' : 'Show';
+      b.setAttribute('aria-label', show ? 'Hide password' : 'Show password');
+    });
+    wrap.append(b);
+  }
+}
+/** Small memory for the guest's last booking, on this phone only, until the tab is closed. */
+export const lastBooking = {
+  save: (v) => { try { sessionStorage.setItem('lastBooking', JSON.stringify(v)); } catch { /* private mode */ } },
+  get: () => { try { return JSON.parse(sessionStorage.getItem('lastBooking') || 'null'); } catch { return null; } },
 };

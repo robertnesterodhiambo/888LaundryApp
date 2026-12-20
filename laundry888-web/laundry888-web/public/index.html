@@ -3,6 +3,9 @@
 <head>
 <title>888 Laundry Mart · Laundry pickup and delivery in Zimmerman</title>
 <meta name="description" content="888 Laundry Mart: baskets from KSh 600, wash, fold and iron KSh 100 per kg, duvets, curtains and carpets. Free pickup and delivery. Book online and track every step.">
+<meta property="og:title" content="888 Laundry Mart · Free laundry pickup and delivery">
+<meta property="og:description" content="Baskets from KSh 600. We collect, wash, dry, iron and deliver. Book online in a minute and follow every step.">
+<meta property="og:type" content="website">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="theme-color" content="#43338f">
@@ -54,10 +57,9 @@
     <form id="book-form" class="two" hidden novalidate>
       <div>
         <p class="msg form-msg" hidden role="alert"></p>
-        <div id="guest-note" class="msg" hidden style="display:flex;gap:12px;align-items:flex-start;background:var(--warn-soft);border-color:color-mix(in srgb,var(--warn) 30%,transparent)">
-          <span data-i="sparkle" style="color:var(--warn);margin-top:2px"></span>
-          <div><b>Booking without an account?</b> That's fine, but you'll miss member offers and discounts, and you'll need your order number to track it.
-          <a href="/signup">Create a free account</a> or <a href="/login?next=/%23book">log in</a> to get them.</div>
+        <div id="guest-note" class="notice" hidden>
+          <span data-i="sparkle"></span>
+          <div>No account needed to book. With a <a href="/signup">free account</a> you also get member offers and can follow every step without your order number. Already have one? <a href="/login?next=/%23book">Log in</a></div>
         </div>
         <div class="card">
           <p class="small muted" style="margin-bottom:14px" id="who-line">Booking as <b id="who" style="color:var(--ink)"></b></p>
@@ -73,6 +75,7 @@
           </div>
         </div>
         <h3 style="margin-top:24px">What are we washing?</h3>
+        <label class="weigh"><input type="checkbox" name="weighLater"><span><b>Not sure how much? We'll weigh it</b><span>Tick this and we'll weigh and price your laundry at pickup. You can still add what you know below.</span></span></label>
         <div id="items" class="group" data-field="items"></div>
         <div class="card" style="margin-top:6px">
           <div class="fields">

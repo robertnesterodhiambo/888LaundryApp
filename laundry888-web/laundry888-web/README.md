@@ -13,6 +13,15 @@ A web app for the laundry. Customers log in to book pickups and follow their ord
 - **Book without an account:** name, phone, location, day and time, and items. They get an order number to follow the order on the **Track** page. The booking form reminds them that without an account they miss member offers.
 - **Free account (phone number + password):** book faster, see every order step by step (Pending → Confirmed → Picked up → In queue → Spotting → Washing → Drying → Ready → En route → Delivered), and use member-only offers.
 
+**Made easy for customers**
+- **Plain words:** customers see "Booking received", "Pickup confirmed", "Removing stains", "On the way to you" and so on. The shop's own words (Pending, Spotting, En route) are for staff only.
+- **"Not sure how much? We'll weigh it":** customers can book without knowing kilos. The order is flagged for staff to weigh and price at pickup.
+- **Change or cancel:** until the laundry is picked up, customers can cancel or move the pickup themselves from My orders. A moved pickup goes back to waiting for your confirmation.
+- **Guests keep their booking:** after booking as a guest, signing up on the same phone with the same number saves that booking into the new account. Someone signing up with that number on another phone does not get it.
+- **Forgotten password:** the login page says to call the shop. The owner presses **Reset password** on the Customers page and reads the temporary password out, and customers can change it under My details. Every password box has a Show button.
+- **Track:** the Track page remembers the order just booked on that phone, and the receipt prints the Track address.
+- **Fair limits:** guest bookings are limited per phone number (6 a day), not per internet address, so customers sharing mobile data aren't blocked.
+
 **Employees** (staff login)
 - See **only orders that aren't delivered yet**: In progress, New bookings and Ready. Finished orders disappear from their view.
 - Move orders through the steps ("Mark as …", undo, jump to a step), and see pickups and deliveries for the day.

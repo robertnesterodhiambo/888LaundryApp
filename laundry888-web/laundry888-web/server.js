@@ -1,16 +1,18 @@
 // 888 Laundry Mart web server: serves the pages in public/ and the JSON API they use.
 import express from 'express';
+import { randomBytes } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openDb, seedPrices } from './lib/db.js';
 import {
   BUSINESS, normalizePhone, validPhone, nairobiDate, nowIso, STATUSES, CLOSED,
-  liveOffers, publicOffer, offerIsLive, discountFor, loadOrder, loadOrders, customerView, employeeView,
-  createOrder, updateOrder, setStatus, EXPENSE_CATEGORIES, PIECES, readPieces, savePieces, cleanCode, slotProblem, HOURS, HOURS_TEXT, nairobiNowLocal,
+  liveOffers, publicOffer, offerIsLive, discountFor, loadOrder, loadOrders, customerView, employeeView, CUSTOMER_CAN_CHANGE,
+  createOrder, updateOrder, setStatus, EXPENSE_CATEGORIES, PIECES, readPieces, savePieces, cleanCode, priceOrder, NEEDS_PRICE_AFTER, flowOf, slotProblem, HOURS, HOURS_TEXT, nairobiNowLocal,
 } from './lib/logic.js';
 import {
   hashPassword, checkPassword, passwordProblem, startSession, endSession, loadUser, isStaff,
   requireCustomer, requireStaff, requireOwner, sameOriginOnly, tooManyTries, noteFail, clearFails,
+  parseCookies, hashToken, tempPassword,
 } from './lib/auth.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -114,12 +116,24 @@ export function createApp(db) {
     if (Object.keys(errors).length) return res.status(400).json({ errors });
     const userId = Number(db.prepare("INSERT INTO users (username, password_hash, role, name) VALUES (?, ?, 'customer', ?)")
       .run(phone, hashPassword(password), name).lastInsertRowid);
-    // New accounts start with their own customer record. Walk-in orders with the same phone are not
-    // linked automatically, because the phone number isn't verified; the owner can link them.
-    db.prepare('INSERT INTO customers (user_id, name, phone, location, wants_offers) VALUES (?, ?, ?, ?, ?)')
-      .run(userId, name, phone, location, req.body.wantsOffers ? 1 : 0);
+    // If this phone just booked as a guest (proved by the claim cookie on this device) and used the same
+    // number, the account takes over those bookings. Otherwise it starts fresh: a phone number alone
+    // isn't proof, so other people's walk-in orders are never attached; the owner can link them.
+    const claim = parseCookies(req.headers.cookie).claim;
+    const claimed = claim && db.prepare(`SELECT c.id FROM claims k JOIN customers c ON c.id = k.customer_id
+      WHERE k.token = ? AND k.expires_at > ? AND c.user_id IS NULL AND c.phone = ?`).get(hashToken(claim), new Date().toISOString(), phone);
+    let kept = 0;
+    if (claimed) {
+      db.prepare('UPDATE customers SET user_id = ?, name = ?, location = CASE WHEN ? <> \'\' THEN ? ELSE location END, wants_offers = ? WHERE id = ?')
+        .run(userId, name, location, location, req.body.wantsOffers ? 1 : 0, claimed.id);
+      db.prepare('DELETE FROM claims WHERE customer_id = ?').run(claimed.id);
+      kept = db.prepare('SELECT COUNT(*) n FROM orders WHERE customer_id = ?').get(claimed.id).n;
+    } else {
+      db.prepare('INSERT INTO customers (user_id, name, phone, location, wants_offers) VALUES (?, ?, ?, ?, ?)')
+        .run(userId, name, phone, location, req.body.wantsOffers ? 1 : 0);
+    }
     startSession(db, res, userId);
-    res.status(201).json({ ok: true, role: 'customer' });
+    res.status(201).json({ ok: true, role: 'customer', keptOrders: kept });
   });
 
   api.post('/login', (req, res) => {
@@ -172,7 +186,14 @@ export function createApp(db) {
     if (!/^\d{2}:\d{2}$/.test(time)) throw new Bad('Choose a pickup time.', 'pickupTime');
     const problem = slotProblem(`${day}T${time}`);
     if (problem) throw new Bad(problem, /date/.test(problem) && !/time\./.test(problem) ? 'pickupDate' : 'pickupTime');
-    const qs = quantities(b.items, activePrices());
+    // "Weigh it for me": customers who don't know the weight can book without items; staff price it at pickup.
+    const weighLater = !!b.weighLater;
+    let qs;
+    try { qs = quantities(b.items, activePrices()); } catch (e) {
+      if (!(e instanceof Bad && e.field === 'items')) throw e;
+      if (!weighLater) throw new Bad("Add what you're sending, or tick \"Not sure? We'll weigh it\".", 'items');
+      qs = [];
+    }
     let offer = null, discount = 0;
     const code = text(b.offerCode, 30).toUpperCase();
     if (code) {
@@ -180,10 +201,12 @@ export function createApp(db) {
       if (!offer || !offerIsLive(offer)) throw new Bad("That promo code isn't valid right now.", 'offerCode');
       if (offer.members_only && !member) throw new Bad('This offer is for account holders. Create a free account to use it.', 'offerCode');
       const sub = subtotalOf(qs);
-      if (sub < offer.min_total) throw new Bad(`This offer needs an order of at least KSh ${offer.min_total.toLocaleString('en-KE')}.`, 'offerCode');
-      discount = discountFor(offer, sub);
+      if (qs.length) {
+        if (sub < offer.min_total) throw new Bad(`This offer needs an order of at least KSh ${offer.min_total.toLocaleString('en-KE')}.`, 'offerCode');
+        discount = discountFor(offer, sub);
+      } // with nothing priced yet, the code is kept and the shop applies it after weighing
     }
-    return { location, pickupAt: `${day}T${time}`, quantities: qs, offerId: offer?.id ?? null, discount, notes: text(b.notes, 1000) };
+    return { location, pickupAt: `${day}T${time}`, quantities: qs, offerId: offer?.id ?? null, discount, notes: text(b.notes, 1000), weighLater };
   }
 
   api.post('/my/orders', requireCustomer, (req, res) => {
@@ -196,20 +219,68 @@ export function createApp(db) {
   // Booking without an account. The order can be followed on the Track page with its number and phone.
   api.post('/book', (req, res) => {
     if (req.user) return res.status(400).json({ error: 'You are logged in. Book from your account.' });
-    const key = 'book:' + req.ip;
-    if (tooManyTries(key)) return res.status(429).json({ error: 'Too many bookings from this device. Please call us on 0769 404 327.' });
+    // Many phones share one internet address on mobile data, so the address limit is generous;
+    // the tighter limit is per phone number.
+    const ipKey = 'book-ip:' + req.ip, HOUR = 3600e3, DAY = 24 * HOUR;
+    if (tooManyTries(ipKey, 60, HOUR)) return res.status(429).json({ error: 'We are getting a lot of bookings right now. Please try again in a few minutes, or call us on 0769 404 327.' });
     const name = text(req.body.name, 100);
     const phone = normalizePhone(req.body.phone);
     if (!name) throw new Bad('Enter your name.', 'name');
     if (!validPhone(phone)) throw new Bad('Enter a Kenyan mobile number, like 0712 345 678.', 'phone');
+    const phoneKey = 'book-phone:' + phone;
+    if (tooManyTries(phoneKey, 6, DAY)) return res.status(429).json({ error: 'This number already has several bookings today. Please call us on 0769 404 327.' });
     const d = readBooking(req.body, false);
     // Reuse this phone's guest record if there is one. Never attach to an account: the phone isn't verified.
     let c = db.prepare('SELECT id FROM customers WHERE phone = ? AND user_id IS NULL ORDER BY id DESC').get(phone);
     if (c) db.prepare('UPDATE customers SET name = ?, location = ? WHERE id = ?').run(name, d.location, c.id);
     else c = { id: Number(db.prepare('INSERT INTO customers (name, phone, location) VALUES (?, ?, ?)').run(name, phone, d.location).lastInsertRowid) };
-    noteFail(key); // counts bookings per device, to stop spam
+    noteFail(ipKey, HOUR); noteFail(phoneKey, DAY); // counts bookings, to stop spam
     const number = createOrder(db, { customerId: c.id, service: 'delivery', source: 'online', ...d });
-    res.status(201).json({ number, phone });
+    // Remember on this phone that the guest made this booking, so a new account can keep it.
+    const token = randomBytes(24).toString('hex');
+    db.prepare('INSERT INTO claims (token, customer_id, expires_at) VALUES (?, ?, ?)')
+      .run(hashToken(token), c.id, new Date(Date.now() + 30 * DAY).toISOString());
+    res.append('Set-Cookie', `claim=${token}; Path=/api; HttpOnly; SameSite=Lax; Max-Age=${30 * 86400}${process.env.COOKIE_SECURE === '1' ? '; Secure' : ''}`);
+    res.status(201).json({ number, phone, name });
+  });
+
+  // Customers can cancel or move a pickup until the laundry has been collected.
+  function ownChangeableOrder(req) {
+    const o = loadOrder(db, 'o.number = ? AND o.customer_id = ?', req.params.number, req.user.customer_id);
+    if (!o) throw new Bad('Order not found.', 'number');
+    if (o.service !== 'delivery' || !CUSTOMER_CAN_CHANGE.includes(o.status))
+      throw new Bad('This order can no longer be changed online, because we already have your laundry. Please call us on 0769 404 327.', 'status');
+    return o;
+  }
+  api.post('/my/orders/:number/cancel', requireCustomer, (req, res) => {
+    const o = ownChangeableOrder(req);
+    setStatus(db, o, 'cancelled', req.user.id);
+    res.json({ order: customerView(loadOrder(db, 'o.id = ?', o.id)) });
+  });
+  api.post('/my/orders/:number/reschedule', requireCustomer, (req, res) => {
+    const o = ownChangeableOrder(req);
+    const day = dateOnly(req.body.pickupDate, 'pickupDate');
+    const time = text(req.body.pickupTime, 5);
+    if (!day) throw new Bad('Choose a pickup date.', 'pickupDate');
+    if (!/^\d{2}:\d{2}$/.test(time)) throw new Bad('Choose a pickup time.', 'pickupTime');
+    const problem = slotProblem(`${day}T${time}`);
+    if (problem) throw new Bad(problem, 'pickupTime');
+    db.prepare('UPDATE orders SET pickup_at = ?, updated_at = ? WHERE id = ?').run(`${day}T${time}`, nowIso(), o.id);
+    // A confirmed pickup at a new time needs the shop to confirm again.
+    if (o.status === 'confirmed') setStatus(db, o, 'pending', req.user.id);
+    res.json({ order: customerView(loadOrder(db, 'o.id = ?', o.id)) });
+  });
+
+  api.post('/my/password', requireCustomer, (req, res) => {
+    const u = db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id);
+    if (!checkPassword(String(req.body.current ?? ''), u.password_hash)) throw new Bad('Your current password is not right.', 'current');
+    const pw = String(req.body.password ?? '');
+    const problem = passwordProblem(pw, { username: u.username, name: u.name });
+    if (problem) throw new Bad(problem, 'password');
+    db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hashPassword(pw), u.id);
+    db.prepare('DELETE FROM sessions WHERE user_id = ?').run(u.id); // log out other phones
+    startSession(db, res, u.id);
+    res.json({ ok: true });
   });
 
   api.patch('/my/profile', requireCustomer, (req, res) => {
@@ -360,6 +431,18 @@ export function createApp(db) {
     res.json({ ok: true, code });
   });
 
+  // Weigh and price an order (employees and owner). Employees enter weights; prices come from the price list.
+  staff.put('/orders/:number/items', (req, res) => {
+    const o = loadOrder(db, 'o.number = ?', req.params.number);
+    if (!o || notForEmployee(req, o)) return res.status(404).json({ error: 'Order not found.' });
+    const usedIds = o.lines.map((l) => l.priceId).filter((x) => x != null);
+    const rows = db.prepare(`SELECT * FROM prices WHERE active = 1 OR id IN (${usedIds.map(() => '?').join(',') || 'NULL'}) ORDER BY sort_order, name`).all(...usedIds);
+    const qs = quantities(req.body.items, rows);
+    const offer = o.offerId ? db.prepare('SELECT * FROM offers WHERE id = ?').get(o.offerId) : null;
+    priceOrder(db, o, qs, offer);
+    res.json({ order: shown(req, loadOrder(db, 'o.id = ?', o.id)) });
+  });
+
   // The list of pieces staff count (shirts, trousers, socks...).
   staff.get('/pieces', (req, res) => res.json({ pieces: PIECES.map(([key, label, hint]) => ({ key, label, hint })) }));
 
@@ -378,6 +461,10 @@ export function createApp(db) {
     const target = a === 'next' ? o.next : a === 'back' ? o.previous : a === 'set' && STATUSES[req.body.status] ? req.body.status : null;
     if (!target) throw new Bad('That step is not available for this order.', 'status');
     if (target === 'cancelled' && !isOwner(req)) throw new Bad('Only the owner can cancel an order.', 'status');
+    // Laundry can't be washed, made ready or delivered until it has been weighed and priced.
+    const flow = flowOf(o.service);
+    if (!o.lines.length && target !== 'cancelled' && flow.indexOf(target) > flow.indexOf(NEEDS_PRICE_AFTER))
+      throw new Bad('Weigh and price this order first: enter the kilos and items in "Weigh and price", then continue.', 'status');
     setStatus(db, o, target, req.user.id);
     const after = loadOrder(db, 'o.id = ?', o.id);
     res.json({ order: notForEmployee(req, after) ? null : shown(req, after), finished: after.closed });
@@ -481,6 +568,17 @@ export function createApp(db) {
     db.prepare('UPDATE customers SET name = ?, phone = ?, location = ?, wants_offers = ?, code = ? WHERE id = ?').run(c.name, phone, c.location, c.wantsOffers, c.code, cur.id);
     if (cur.user_id) db.prepare('UPDATE users SET name = ? WHERE id = ?').run(c.name, cur.user_id);
     res.json({ ok: true });
+  });
+
+  // Forgotten password: the customer calls the shop, the owner gives them a temporary one.
+  owner.post('/customers/:id/password', (req, res) => {
+    const c = db.prepare('SELECT user_id FROM customers WHERE id = ?').get(Number(req.params.id));
+    if (!c?.user_id) throw new Bad('This customer has no account, so there is no password to reset.', 'id');
+    const pw = tempPassword();
+    db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hashPassword(pw), c.user_id);
+    db.prepare('DELETE FROM sessions WHERE user_id = ?').run(c.user_id);
+    clearFails('login:' + db.prepare('SELECT username FROM users WHERE id = ?').get(c.user_id).username);
+    res.json({ password: pw });
   });
 
   // ---- expenses ----

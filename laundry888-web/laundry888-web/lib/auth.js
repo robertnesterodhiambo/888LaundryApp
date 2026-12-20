@@ -1,5 +1,6 @@
 // Passwords (scrypt), login sessions (cookie + database) and access checks.
 import { scryptSync, randomBytes, timingSafeEqual, createHash } from 'node:crypto';
+export const hashToken = (t) => createHash('sha256').update(t).digest('hex');
 
 const COOKIE = 'sid';
 const SESSION_DAYS = 30;
@@ -32,7 +33,7 @@ export function passwordProblem(pw, { username = '', name = '' } = {}) {
 
 const tokenHash = (t) => createHash('sha256').update(t).digest('hex');
 
-function parseCookies(header = '') {
+export function parseCookies(header = '') {
   const out = {};
   for (const part of header.split(';')) {
     const i = part.indexOf('=');
@@ -97,17 +98,24 @@ export function sameOriginOnly(req, res, next) {
   next();
 }
 
-/** Slows down password guessing: 8 failed tries per phone/username per 15 minutes. */
+/** Counts attempts per key in a time window (password guessing, spam bookings). */
 const fails = new Map();
-export function tooManyTries(key) {
+export function tooManyTries(key, max = 8, windowMs = 15 * 60e3) {
   const f = fails.get(key);
   if (!f) return false;
-  if (Date.now() - f.first > 15 * 60e3) { fails.delete(key); return false; }
-  return f.count >= 8;
+  if (Date.now() - f.first > windowMs) { fails.delete(key); return false; }
+  return f.count >= max;
 }
-export function noteFail(key) {
+export function noteFail(key, windowMs = 15 * 60e3) {
   const f = fails.get(key);
-  if (!f || Date.now() - f.first > 15 * 60e3) fails.set(key, { first: Date.now(), count: 1 });
+  if (!f || Date.now() - f.first > windowMs) fails.set(key, { first: Date.now(), count: 1 });
   else f.count++;
 }
 export const clearFails = (key) => fails.delete(key);
+
+/** A readable temporary password, e.g. "Kumi-4827-Safi". */
+export function tempPassword() {
+  const words = ['Safi', 'Nuru', 'Jua', 'Maji', 'Upepo', 'Kumi', 'Tano', 'Simba', 'Nyota', 'Bahari', 'Mvua', 'Pwani'];
+  const pick = () => words[randomBytes(1)[0] % words.length];
+  return `${pick()}-${1000 + (randomBytes(2).readUInt16BE(0) % 9000)}-${pick()}`;
+}

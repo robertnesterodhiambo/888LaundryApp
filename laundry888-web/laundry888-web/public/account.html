@@ -15,8 +15,8 @@
 <main><div class="wrap">
   <p id="booked" class="msg success" hidden role="status"></p>
   <div class="page-head">
-    <div><h1 id="hi">My orders</h1><p>Your laundry, step by step. This page updates itself.</p></div>
-    <div class="row-btns"><button class="btn" type="button" id="refresh">Refresh</button><a class="btn pri" href="/#book">Book a pickup</a></div>
+    <div><h1 id="hi">My orders</h1><p>Your laundry, step by step. This page updates by itself.</p></div>
+    <div class="row-btns"><a class="btn pri" href="/#book">Book a pickup</a></div>
   </div>
   <section><h2>In progress</h2><div id="active"><p class="loading">Loading…</p></div></section>
   <section id="offers-section" hidden><h2>Your offers</h2><div class="cards" id="offers"></div></section>
@@ -29,6 +29,14 @@
         <label class="check full"><input type="checkbox" name="wantsOffers"> Tell me about offers and discounts</label>
       </div>
       <div class="row-btns" style="justify-content:space-between;margin-top:8px"><span class="small muted">Phone: <span id="phone"></span></span><button class="btn" type="submit">Save details</button></div>
+    </form>
+    <form id="pwf" class="card" style="max-width:680px;margin-top:16px" novalidate>
+      <h3>Change password</h3><p class="msg form-msg" hidden></p>
+      <div class="fields">
+        <label>Current password<input type="password" name="current" data-field="current" autocomplete="current-password"></label>
+        <label>New password<input type="password" name="password" data-field="password" autocomplete="new-password"></label>
+      </div>
+      <div class="row-btns" style="justify-content:flex-end;margin-top:8px"><button class="btn">Change password</button></div>
     </form>
   </section>
 </div></main>

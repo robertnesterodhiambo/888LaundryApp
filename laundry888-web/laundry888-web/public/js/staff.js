@@ -122,7 +122,7 @@ async function ordersView() {
 const orderCard = (o) => `<a class="card ocard" href="#order/${encodeURIComponent(o.number)}">
   <div class="head"><div><span class="meta">${esc(o.number)} · ${o.service === 'delivery' ? 'Pickup and delivery' : 'Drop-off'}${o.source === 'online' ? ' · booked online' : ''}</span>
     <div class="who">${esc(o.customer.name)}${codeChip(o.customer)}</div><span class="meta">${esc(o.customer.phone)}${o.location ? ' · ' + esc(o.location) : ''}</span></div>${pill(o)}</div>
-  <span class="small">${esc(o.lines.map(lineText).join(', '))}</span>
+  <span class="small">${esc(o.lines.map(lineText).join(', '))}${!o.lines.length ? ` <span class="pill st-pending">Weigh and price</span>` : ''}</span>
   <span class="meta" style="display:flex;gap:6px;align-items:center">${icon('shirt')} ${o.pieces ? `${o.pieces.total} piece${o.pieces.total === 1 ? '' : 's'} counted` : '<span style="color:var(--warn)">Not counted yet</span>'}</span>
   ${o.pickupAt && ['pending', 'confirmed'].includes(o.status) ? `<span class="meta" style="display:flex;gap:6px;align-items:center">${icon('calendar')} Pickup ${esc(fmtLocal(o.pickupAt))}</span>` : ''}
   <div class="foot">${owner ? `<span>Total <b>${ksh(o.total)}</b></span>${o.balance ? `<span class="owe">Owes ${ksh(o.balance)}</span>` : '<span class="paid">Paid</span>'}`
@@ -130,7 +130,8 @@ const orderCard = (o) => `<a class="card ocard" href="#order/${encodeURIComponen
 
 // ---------------- one order ----------------
 async function orderView(number) {
-  const [{ order: o, statuses }, kinds] = await Promise.all([api('/staff/orders/' + encodeURIComponent(number)), loadPieceKinds()]);
+  const [{ order: o, statuses }, kinds, pub] = await Promise.all([api('/staff/orders/' + encodeURIComponent(number)), loadPieceKinds(), api('/public')]);
+  const unpriced = !o.lines.length;
   view.innerHTML = `${head(esc(o.customer.name), `Order ${esc(o.number)} · ${o.service === 'delivery' ? 'Pickup and delivery' : 'Drop-off'}`,
       `${pill(o)}${owner ? `<button class="btn sm" type="button" id="print">${icon('print')} Receipt</button>` : ''}<a class="btn sm" href="#edit/${encodeURIComponent(o.number)}">Edit</a>`,
       `<a class="crumb" href="#orders">${icon('back')} All orders</a>`)}
@@ -147,6 +148,7 @@ async function orderView(number) {
         <label data-field="code" id="code-box" hidden style="margin:0"><input name="code" value="${esc(o.customer.code || '')}" maxlength="30" placeholder="e.g. MAMA-JOY" aria-label="Customer code" style="margin:0;min-height:38px;width:170px"></label>
         <button class="btn sm pri" id="code-save" hidden>Save</button>
       </form>
+      ${unpriced ? `<p class="msg" style="margin:6px 0 0;width:100%;background:var(--warn-soft)"><b>Not priced yet.</b> ${o.weighLater ? 'The customer asked us to weigh it. ' : ''}After pickup, weigh it and enter the kilos and items in <b>Weigh and price</b>. It can't go to washing until then.${o.offerTitle && owner ? ` Their promo "${esc(o.offerTitle)}" is applied automatically.` : ''}</p>` : ''}
       ${o.notes ? `<p class="msg" style="margin:6px 0 0;width:100%">Note: ${esc(o.notes)}</p>` : ''}
     </div>
     <div class="two">
@@ -166,6 +168,13 @@ async function orderView(number) {
         <table class="small"><tbody>${o.history.map((h) => `<tr><td>${esc(fmtTime(h.at))}</td><td>${esc(h.label)}</td><td class="muted">${esc(h.by || '—')}</td></tr>`).join('')}</tbody></table>
       </section>
       <aside>
+        ${unpriced ? `<form id="weigh" class="card" novalidate style="margin-bottom:14px;border-color:var(--warn)">
+          <h3 style="margin-bottom:4px">Weigh and price</h3>
+          <p class="small muted" style="margin:0 0 12px">Enter the kilos and items. ${owner ? 'The price is worked out from your price list.' : 'The price is worked out automatically.'}</p>
+          <p class="msg form-msg" hidden></p>
+          <div class="group" data-field="items">${itemRowsHtml(pub.prices, {}, owner)}</div>
+          <div class="count-total"><span id="wtotal">${owner ? 'KSh 0' : ''}</span><button class="btn pri">Save weights</button></div>
+        </form>` : ''}
         <form id="count" class="card" novalidate style="margin-bottom:14px">
           <div style="display:flex;justify-content:space-between;gap:10px;align-items:start;flex-wrap:wrap">
             <h3 style="margin:0">Clothes count</h3>
@@ -176,8 +185,8 @@ async function orderView(number) {
           ${pieceInputsHtml(kinds, o.pieces?.counts)}
           <div class="count-total"><span>Total <b id="ptotal">0</b> pieces</span><button class="btn pri">Save count</button></div>
         </form>
-        ${owner ? `<div class="card"><h3>Bill</h3>${summaryHtml(o)}</div>` : `<div class="card"><h3>Items</h3><table><tbody>${o.lines.map((l) => `<tr><td>${esc(lineText(l))}</td></tr>`).join('')}</tbody></table></div>`}
-        ${owner && o.balance ? `<form id="pay" class="card" style="margin-top:14px" novalidate>
+        ${owner ? `<div class="card"><h3>Bill</h3>${unpriced ? '<p class="muted" style="margin:0">Not priced yet. Weigh it first.</p>' : summaryHtml(o)}</div>` : `<div class="card"><h3>Items</h3><table><tbody>${o.lines.map((l) => `<tr><td>${esc(lineText(l))}</td></tr>`).join('')}</tbody></table></div>`}
+        ${owner && o.balance && !unpriced ? `<form id="pay" class="card" style="margin-top:14px" novalidate>
           <h3>Record a payment</h3><p class="msg form-msg" hidden></p>
           <div class="fields">
             <label>Amount (KSh)<input name="amount" data-field="amount" type="number" min="1" inputmode="numeric" value="${o.balance}"></label>
@@ -198,6 +207,18 @@ async function orderView(number) {
   };
   $$('[data-act]', view).forEach((b) => b.addEventListener('click', () => { b.disabled = true; status({ action: b.dataset.act }); }));
   $('#set').addEventListener('submit', (e) => { e.preventDefault(); status({ action: 'set', status: e.target.status.value }); });
+  const wf = $('#weigh');
+  if (wf) {
+    const sum = () => { if (owner) $('#wtotal').textContent = 'Total ' + ksh($$('input.qty', wf).reduce((a, i) => a + Math.round((Number(i.value) || 0) * Number(i.dataset.price)), 0)); };
+    wf.addEventListener('input', sum);
+    wf.addEventListener('submit', async (e) => {
+      e.preventDefault(); clearErrors(wf);
+      try {
+        const r = await api(`/staff/orders/${encodeURIComponent(o.number)}/items`, { method: 'PUT', body: { items: readItems(wf) } });
+        toast(owner ? `Priced: ${ksh(r.order.total)}` : 'Weights saved. The order is priced.'); orderView(number);
+      } catch (err) { showErrors(wf, err); }
+    });
+  }
   const cf = $('#codef');
   $('#code-edit').addEventListener('click', () => { $('#code-box').hidden = false; $('#code-save').hidden = false; $('#code-edit').hidden = true; cf.code.focus(); });
   cf.addEventListener('submit', async (e) => {
@@ -237,7 +258,7 @@ function receiptHtml(o) {
     ${o.pieces ? `<b>Pieces received (${o.pieces.total})</b><table style="width:100%">${o.pieces.list.map((p) => r(esc(p.label), esc(p.qty))).join('')}</table><hr>` : ''}
     <table style="width:100%">${r('<b>Total</b>', `<b>${ksh(o.total)}</b>`)}${r('Paid', ksh(o.paid))}${r('<b>Balance</b>', `<b>${ksh(o.balance)}</b>`)}</table>
     ${o.payments.length ? `<table style="width:100%">${o.payments.map((p) => r(`${p.method === 'mpesa' ? 'M-Pesa ' + esc(p.code) : 'Cash'}<br>Confirmed by ${esc(p.by || '—')}`, ksh(p.amount))).join('')}</table>` : ''}<hr>
-    <div class="c">Track your order at our website<br>with order number ${esc(o.number)} and your phone.<br>Thank you!</div>`;
+    <div class="c">Track your order at<br><b>${esc(location.host)}/track</b><br>with order number ${esc(o.number)} and your phone.<br>Questions? 0769 404 327<br>Thank you!</div>`;
 }
 
 // ---------------- new / edit order ----------------
@@ -432,7 +453,7 @@ async function customersView() {
       <button class="btn">Show</button></form>
     ${d.customers.length ? `<div class="card flush"><div class="scroll"><table class="stack"><thead><tr><th>Name</th><th>Code</th><th>Phone</th><th>Building or location</th><th>Orders</th><th>Account</th><th>Offers</th><th></th></tr></thead><tbody>${d.customers.map((c) =>
       `<tr><td><b>${esc(c.name)}</b></td><td>${c.code ? `<span class="code-chip">${esc(c.code)}</span>` : '—'}</td><td>${esc(c.phone)}</td><td>${esc(c.location || '—')}</td><td>${c.orders}</td><td>${c.hasAccount ? 'Yes' : '—'}</td><td>${c.wantsOffers ? 'Yes' : 'No'}</td>
-       <td><div class="row-btns"><button class="btn sm" data-edit="${c.id}">Edit</button>${!c.hasAccount && accountPhones.has(c.phone) ? `<button class="btn sm" data-link="${c.id}" title="Moves this walk-in's orders into the account with the same phone">Move orders to account</button>` : ''}</div></td></tr>`).join('')}</tbody></table></div></div>` : emptyHtml('No customers match.', 'users')}
+       <td><div class="row-btns"><button class="btn sm" data-edit="${c.id}">Edit</button>${c.hasAccount ? `<button class="btn sm" data-reset="${c.id}" title="For a customer who forgot their password">Reset password</button>` : ''}${!c.hasAccount && accountPhones.has(c.phone) ? `<button class="btn sm" data-link="${c.id}" title="Moves this walk-in's orders into the account with the same phone">Move orders to account</button>` : ''}</div></td></tr>`).join('')}</tbody></table></div></div>` : emptyHtml('No customers match.', 'users')}
     <p class="small muted" style="margin-top:12px">Customers with an account log in with their phone number, so their phone can't be changed here. "Move orders to account" appears when a walk-in has the same phone as an account: check in person first.</p>`;
   const cf = $('#cust');
   const open = (c) => {
@@ -454,6 +475,14 @@ async function customersView() {
     } catch (err) { showErrors(cf, err); }
   });
   $('#cf').addEventListener('submit', (e) => { e.preventDefault(); custState = { offers: e.target.offers.checked, q: e.target.q.value.trim() }; customersView(); });
+  $$('[data-reset]', view).forEach((b) => b.addEventListener('click', async () => {
+    if (b.dataset.armed !== '1') { b.dataset.armed = '1'; b.textContent = 'Tap again to reset'; return; }
+    try {
+      const { password } = await api(`/owner/customers/${b.dataset.reset}/password`, { method: 'POST' });
+      const cell = b.closest('td');
+      cell.innerHTML = `<div class="notice" style="margin:0"><span>New password: <b style="font-size:16px;letter-spacing:.02em">${esc(password)}</b><br><span class="small muted">Tell the customer on the phone. They can keep it or call again to change it. It won't be shown again.</span></span></div>`;
+    } catch (e) { toast(e.message); }
+  }));
   $$('[data-link]', view).forEach((b) => b.addEventListener('click', async () => {
     if (b.dataset.armed !== '1') { b.dataset.armed = '1'; b.textContent = 'Tap again to confirm'; return; }
     try { await api(`/owner/customers/${b.dataset.link}/link`, { method: 'POST' }); toast('Orders moved to the account.'); customersView(); }

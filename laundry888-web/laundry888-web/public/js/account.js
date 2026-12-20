@@ -1,19 +1,31 @@
-import { $, api, esc, ksh, session, stepsHtml, progressHtml, pill, lineText, fmtTime, fmtLocal, showErrors, clearErrors, toast, emptyHtml, icon, piecesChipsHtml } from './common.js';
+import { $, $$, api, esc, ksh, session, stepsHtml, progressHtml, pill, lineText, fmtTime, fmtLocal, showErrors, clearErrors, toast, emptyHtml, icon, piecesChipsHtml, slotsFor, firstOpenDay, timeLabel, passwordToggles } from './common.js';
 
 const me = await session();
 if (!me.user) location.replace('/login?next=/account');
 else if (me.user.role !== 'customer') location.replace('/staff');
 
-const booked = new URLSearchParams(location.search).get('booked');
-if (booked) {
+const params = new URLSearchParams(location.search);
+const booked = params.get('booked'), kept = Number(params.get('kept'));
+if (booked || kept) {
   $('#booked').hidden = false;
-  $('#booked').textContent = `Booking received. Your order number is ${booked}. We'll confirm your pickup soon, and you'll see each step here.`;
+  $('#booked').textContent = booked
+    ? `Booking received. Your order number is ${booked}. We'll confirm your pickup soon, and you'll see each step here.`
+    : `Welcome! Your account is ready, and your booking${kept > 1 ? 's are' : ' is'} saved here.`;
   history.replaceState(null, '', '/account');
 }
 
 const c = me.customer || {};
 $('#hi').textContent = `Hi ${(c.name || '').split(' ')[0]}`;
 $('#phone').textContent = c.phone || '';
+const pwf = $('#pwf');
+passwordToggles(pwf);
+pwf.addEventListener('submit', async (e) => {
+  e.preventDefault(); clearErrors(pwf);
+  try {
+    await api('/my/password', { method: 'POST', body: { current: pwf.current.value, password: pwf.password.value } });
+    pwf.reset(); toast('Password changed.');
+  } catch (err) { showErrors(pwf, err); }
+});
 const pf = $('#profile');
 pf.name.value = c.name || '';
 pf.location.value = c.location || '';
@@ -31,19 +43,68 @@ const card = (o) => `<div class="card">
   <div style="display:flex;justify-content:space-between;gap:10px;align-items:start">
     <div><span class="small muted">Order ${esc(o.number)}</span><h3 style="margin:2px 0 0">${esc(o.statusLabel)}</h3></div>${pill(o)}</div>
   ${progressHtml(o)}
-  <p class="small muted" style="margin:10px 0">${esc(o.lines.map(lineText).join(', '))}</p>
+  <p class="small muted" style="margin:10px 0">${o.lines.length ? esc(o.lines.map(lineText).join(', ')) : "We'll weigh it at pickup"}</p>
   ${o.pieces ? `<p class="small" style="margin:0 0 6px"><b>${o.pieces.total} pieces received</b></p><div style="margin-bottom:12px">${piecesChipsHtml(o.pieces)}</div>` : ''}
   <div style="display:flex;flex-wrap:wrap;gap:6px 18px;font-size:14px;margin-bottom:14px">
     ${o.pickupAt && ['pending', 'confirmed'].includes(o.status) ? `<span style="display:inline-flex;gap:6px;align-items:center">${icon('calendar')} Pickup ${esc(fmtLocal(o.pickupAt))}</span>` : ''}
     ${o.deliverAt && !o.closed ? `<span style="display:inline-flex;gap:6px;align-items:center">${icon('truck')} Delivery ${esc(fmtLocal(o.deliverAt))}</span>` : ''}
-    <span>Total <b>${ksh(o.total)}</b>${o.balance ? ` · <span class="owe">to pay ${ksh(o.balance)}</span>` : ' · <span class="paid">paid</span>'}</span>
+    ${o.total ? `<span>Total <b>${ksh(o.total)}</b>${o.balance ? ` · <span class="owe">to pay ${ksh(o.balance)}</span>` : ' · <span class="paid">paid</span>'}</span>` : '<span class="muted">Price confirmed after weighing</span>'}
   </div>
+  ${o.canChange ? `<div class="order-actions" data-n="${esc(o.number)}">
+    <button class="btn sm" type="button" data-act="move">${icon('calendar')} Change pickup time</button>
+    <button class="btn sm danger" type="button" data-act="cancel">Cancel booking</button></div>
+    <form class="resched" data-n="${esc(o.number)}" hidden novalidate>
+      <label>New date<input type="date" name="pickupDate"></label>
+      <label data-field="pickupTime">New time<select name="pickupTime"></select></label>
+      <button class="btn pri sm">Save new time</button>
+    </form>` : ''}
   <details${o.status === 'pending' ? '' : ' open'}><summary class="small" style="cursor:pointer;font-weight:600;margin-bottom:10px">All steps</summary>${stepsHtml(o)}</details></div>`;
 
+let hours = null, now = '';
+const nowLocal = () => new Date(Date.now() + 3 * 3600e3).toISOString().slice(0, 16);
+
+function wireActions(orders) {
+  for (const box of $$('.order-actions')) {
+    const n = box.dataset.n;
+    const form = $(`form.resched[data-n="${CSS.escape(n)}"]`);
+    $('[data-act=cancel]', box).addEventListener('click', async (e) => {
+      const b = e.currentTarget;
+      if (b.dataset.armed !== '1') { b.dataset.armed = '1'; b.textContent = 'Tap again to cancel'; return; }
+      try { await api(`/my/orders/${encodeURIComponent(n)}/cancel`, { method: 'POST' }); toast('Your booking is cancelled.'); load(); }
+      catch (err) { toast(err.message); }
+    });
+    $('[data-act=move]', box).addEventListener('click', () => {
+      form.hidden = !form.hidden;
+      if (form.hidden) return;
+      const fill = () => {
+        form.pickupDate.min = firstOpenDay(hours, nowLocal());
+        if (!form.pickupDate.value || form.pickupDate.value < form.pickupDate.min) form.pickupDate.value = form.pickupDate.min;
+        const slots = slotsFor(form.pickupDate.value, hours, nowLocal());
+        form.pickupTime.innerHTML = slots.length ? '<option value="">Choose a time</option>' + slots.map((t) => `<option value="${t}">${timeLabel(t)}</option>`).join('')
+          : '<option value="">No times left on this day</option>';
+      };
+      form.pickupDate.onchange = fill;
+      fill();
+    });
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault(); clearErrors(form);
+      try {
+        await api(`/my/orders/${encodeURIComponent(n)}/reschedule`, { method: 'POST', body: { pickupDate: form.pickupDate.value, pickupTime: form.pickupTime.value } });
+        toast('Pickup time changed. We will confirm it.'); load();
+      } catch (err) { showErrors(form, err); }
+    });
+  }
+}
+
+let editing = false; // don't redraw while a customer is changing a pickup time
 async function load() {
+  if (editing) return;
   const [mine, pub] = await Promise.all([api('/my/orders'), api('/public')]);
+  hours = pub.business.hours;
   $('#active').innerHTML = mine.active.length ? `<div class="cards">${mine.active.map(card).join('')}</div>`
     : emptyHtml('Nothing in progress right now. Book a pickup and it will show here.');
+  wireActions(mine.active);
+  $$('form.resched').forEach((f) => { f.addEventListener('focusin', () => { editing = true; }); f.addEventListener('focusout', () => setTimeout(() => { editing = f.contains(document.activeElement); }, 0)); });
   $('#past-section').hidden = !mine.past.length;
   $('#past').innerHTML = mine.past.map((o) => `<tr><td>${esc(o.number)}</td><td>${esc(fmtTime(o.createdAt))}</td>
     <td>${esc(o.lines.map(lineText).join(', '))}</td><td class="num">${ksh(o.total)}</td><td>${pill(o)}</td></tr>`).join('');
@@ -54,7 +115,6 @@ async function load() {
 }
 if (me.user?.role === 'customer') {
   await load();
-  $('#refresh').addEventListener('click', () => load().then(() => toast('Up to date.')));
   // Keep the status fresh while the page is open.
   setInterval(() => { if (!document.hidden) load().catch(() => {}); }, 60_000);
 }

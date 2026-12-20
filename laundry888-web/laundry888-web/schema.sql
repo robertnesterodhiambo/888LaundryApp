@@ -72,6 +72,7 @@ CREATE TABLE IF NOT EXISTS orders (
   offer_id     INTEGER REFERENCES offers(id) ON DELETE SET NULL,
   notes        TEXT    NOT NULL DEFAULT '',
   source       TEXT    NOT NULL DEFAULT 'staff' CHECK (source IN ('staff', 'online')),
+  weigh_later  INTEGER NOT NULL DEFAULT 0,           -- 1 = customer didn't know the weight; staff price it at pickup
   created_by   INTEGER REFERENCES users(id) ON DELETE SET NULL,
   created_at   TEXT    NOT NULL,
   updated_at   TEXT    NOT NULL
@@ -127,4 +128,12 @@ CREATE TABLE IF NOT EXISTS piece_counts (
   counts     TEXT    NOT NULL,
   counted_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
   counted_at TEXT    NOT NULL
+);
+
+-- Lets a guest who just booked create an account and keep that booking.
+-- The token is in a cookie on the guest's own phone; only its hash is stored.
+CREATE TABLE IF NOT EXISTS claims (
+  token       TEXT PRIMARY KEY,
+  customer_id INTEGER NOT NULL REFERENCES customers(id) ON DELETE CASCADE,
+  expires_at  TEXT NOT NULL
 );

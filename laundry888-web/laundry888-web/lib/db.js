@@ -29,6 +29,8 @@ function migrate(db) {
   const cols = db.prepare('PRAGMA table_info(customers)').all().map((c) => c.name);
   if (!cols.includes('code')) db.exec("ALTER TABLE customers ADD COLUMN code TEXT NOT NULL DEFAULT ''");
   db.exec("CREATE UNIQUE INDEX IF NOT EXISTS customers_code ON customers(lower(code)) WHERE code <> ''");
+  const ocols = db.prepare('PRAGMA table_info(orders)').all().map((c) => c.name);
+  if (!ocols.includes('weigh_later')) db.exec('ALTER TABLE orders ADD COLUMN weigh_later INTEGER NOT NULL DEFAULT 0');
 }
 
 export function seedPrices(db) {

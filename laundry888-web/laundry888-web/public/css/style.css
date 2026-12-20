@@ -314,3 +314,20 @@ td.num,th.num,.nowrap{white-space:nowrap}
 .finder .results button:hover,.finder .results button:focus-visible{background:var(--acc-soft)}
 .finder .results .none{padding:12px 14px;color:var(--mut);font-size:14px}
 .picked{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;padding:14px 16px;border:1px solid var(--acc);background:var(--acc-soft);border-radius:var(--r)}
+
+/* password show/hide */
+.pw{position:relative;margin-top:6px}
+.pw input{margin-top:0;padding-right:72px}
+.pw-btn{position:absolute;right:6px;top:50%;transform:translateY(-50%);min-height:36px;padding:0 12px;border:0;border-radius:8px;background:var(--acc-soft);color:var(--acc);font:600 13px var(--body);cursor:pointer}
+/* weigh it for me */
+.weigh{display:flex;gap:12px;align-items:flex-start;padding:14px 16px;border:1px dashed var(--line-2);border-radius:var(--r);margin-bottom:12px;cursor:pointer;color:var(--ink);font-weight:500}
+.weigh:has(input:checked){border-style:solid;border-color:var(--acc);background:var(--acc-soft)}
+.weigh input{margin-top:3px}
+.weigh b{display:block}
+.weigh span span{color:var(--mut);font-size:14px}
+.order-actions{display:flex;flex-wrap:wrap;gap:8px;margin:4px 0 14px}
+.resched{display:grid;grid-template-columns:repeat(2,minmax(0,1fr)) auto;gap:8px;align-items:end;margin-bottom:14px}
+@media(max-width:480px){.resched{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.resched .btn{grid-column:1/-1}}
+.notice{display:flex;gap:10px;align-items:flex-start;padding:12px 14px;border-radius:12px;background:var(--acc-soft);color:var(--ink);font-size:15px;margin-bottom:16px}
+.notice .i{color:var(--acc);margin-top:2px}
+[data-i]{flex:none;display:inline-flex}

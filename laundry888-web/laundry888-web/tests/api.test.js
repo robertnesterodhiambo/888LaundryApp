@@ -205,7 +205,7 @@ test('track by order number needs the matching phone', async () => {
   const b = browser();
   assert.equal((await b('/api/track', { method: 'POST', body: { number: data.number, phone: '0799999999' } })).status, 404);
   const r = await b('/api/track', { method: 'POST', body: { number: data.number, phone: '+254777000111' } });
-  assert.equal(r.data.order.statusLabel, 'In queue');
+  assert.equal(r.data.order.statusLabel, 'Waiting to be washed'); // plain words for customers
 });
 
 test('order numbers count up within the day', async () => {
@@ -405,4 +405,122 @@ test('bookings and staff orders refuse times outside working hours', async () =>
   assert.equal(e.status, 200);
   const pub = (await browser()('/api/public')).data;
   assert.deepEqual(pub.business.hours[0], ['08:00', '14:00']);
+});
+
+test('customer experience: plain words, weigh it for me, cancel and change pickup', async () => {
+  const c = await customer('0705111222', 'Nia');
+  let r = await book(c, { items: {} });
+  assert.equal(r.data.field, 'items');
+  r = await book(c, { items: {}, weighLater: true });
+  assert.equal(r.status, 201);
+  let o = (await c(`/api/my/orders/${r.data.number}`)).data.order;
+  assert.equal(o.weighLater, true);
+  assert.equal(o.total, 0);
+  assert.equal(o.statusLabel, 'Booking received');
+  assert.ok(o.steps.some((s) => s.label === 'Removing stains'));
+  assert.ok(!o.steps.some((s) => /Spotting|En route|Pending/.test(s.label)));
+  assert.equal(o.canChange, true);
+  // move the pickup; a confirmed pickup goes back to waiting for confirmation
+  const owner = await staffLogin('owner', 'Owner-pass-123');
+  await owner(`/api/staff/orders/${o.number}/status`, { method: 'POST', body: { action: 'next' } });
+  r = await c(`/api/my/orders/${o.number}/reschedule`, { method: 'POST', body: { pickupDate: tomorrow(), pickupTime: '23:00' } });
+  assert.equal(r.status, 400);
+  r = await c(`/api/my/orders/${o.number}/reschedule`, { method: 'POST', body: { pickupDate: tomorrow(), pickupTime: '12:30' } });
+  assert.equal(r.data.order.pickupAt, tomorrow() + 'T12:30');
+  assert.equal(r.data.order.status, 'pending');
+  // cancel works before pickup, not after
+  r = await c(`/api/my/orders/${o.number}/cancel`, { method: 'POST' });
+  assert.equal(r.data.order.statusLabel, 'Cancelled');
+  const { data } = await book(c);
+  await owner(`/api/staff/orders/${data.number}/status`, { method: 'POST', body: { action: 'set', status: 'picked_up' } });
+  r = await c(`/api/my/orders/${data.number}/cancel`, { method: 'POST' });
+  assert.equal(r.status, 400);
+  assert.match(r.data.error, /already have your laundry/);
+  // another customer can't touch it
+  const other = await customer('0705999000', 'Zed');
+  assert.equal((await other(`/api/my/orders/${o.number}/cancel`, { method: 'POST' })).status, 400);
+});
+
+test('a guest who books and then signs up on the same phone keeps the booking', async () => {
+  const g = browser();
+  const body = { name: 'Olive', phone: '0706111222', location: 'Base', pickupDate: tomorrow(), pickupTime: '10:30', items: { [priceId('Basket')]: 1 } };
+  const b = await g('/api/book', { method: 'POST', body });
+  assert.equal(b.status, 201);
+  // someone else signing up with that number on another phone does NOT get the booking
+  const stranger = browser();
+  // (same browser keeps the claim cookie)
+  const r = await g('/api/signup', { method: 'POST', body: { name: 'Olive A', phone: '0706111222', password: 'Laundry-day-77' } });
+  assert.equal(r.data.keptOrders, 1);
+  const mine = (await g('/api/my/orders')).data.active;
+  assert.equal(mine[0].number, b.data.number);
+  // a guest booking by phone 0706222333 from one device; signup from another device starts empty
+  const g2 = browser();
+  await g2('/api/book', { method: 'POST', body: { ...body, phone: '0706222333' } });
+  const r2 = await stranger('/api/signup', { method: 'POST', body: { name: 'Not Them', phone: '0706222333', password: 'Laundry-day-77' } });
+  assert.equal(r2.data.keptOrders, 0);
+  assert.equal((await stranger('/api/my/orders')).data.active.length, 0);
+});
+
+test('forgotten password: owner resets it, customer changes it', async () => {
+  const c = await customer('0707111222', 'Pat');
+  const owner = await staffLogin('owner', 'Owner-pass-123');
+  const s = await staffLogin();
+  const id = db.prepare("SELECT id FROM customers WHERE phone = '0707111222'").get().id;
+  assert.equal((await s(`/api/owner/customers/${id}/password`, { method: 'POST' })).status, 403);
+  const { password } = (await owner(`/api/owner/customers/${id}/password`, { method: 'POST' })).data;
+  assert.match(password, /^[A-Za-z]+-\d{4}-[A-Za-z]+$/);
+  assert.equal((await c('/api/my/orders')).status, 401); // old login ended
+  const again = browser();
+  assert.equal((await again('/api/login', { method: 'POST', body: { username: '0707111222', password } })).status, 200);
+  let r = await again('/api/my/password', { method: 'POST', body: { current: 'wrong', password: 'Fresh-linen-55' } });
+  assert.equal(r.data.field, 'current');
+  r = await again('/api/my/password', { method: 'POST', body: { current: password, password: 'Fresh-linen-55' } });
+  assert.equal(r.status, 200);
+  assert.equal((await again('/api/my/orders')).status, 200); // still logged in on this phone
+  assert.equal((await browser()('/api/login', { method: 'POST', body: { username: '0707111222', password: 'Fresh-linen-55' } })).status, 200);
+});
+
+test('guest booking limit is per phone number, not per shared mobile address', async () => {
+  const g = browser();
+  const body = { name: 'Quin', phone: '0708000111', location: 'Base', pickupDate: tomorrow(), pickupTime: '09:30', items: { [priceId('Duvet')]: 1 } };
+  for (let i = 0; i < 6; i++) assert.equal((await g('/api/book', { method: 'POST', body })).status, 201);
+  assert.equal((await g('/api/book', { method: 'POST', body })).status, 429);
+  // a different customer on the same internet address can still book
+  assert.equal((await g('/api/book', { method: 'POST', body: { ...body, phone: '0708000222' } })).status, 201);
+});
+
+test('weigh later: employee enters weights, price and promo are worked out, no washing before that', async () => {
+  const owner = await staffLogin('owner', 'Owner-pass-123');
+  await owner('/api/owner/offers', { method: 'POST', body: { title: 'Ten off', code: 'WEIGH10', kind: 'percent', value: 10, membersOnly: false } });
+  const g = browser();
+  const b = await g('/api/book', { method: 'POST', body: { name: 'Rose', phone: '0709111222', location: 'Base', pickupDate: tomorrow(), pickupTime: '10:00', weighLater: true, offerCode: 'weigh10' } });
+  assert.equal(b.status, 201);
+  const n = b.data.number;
+  const s = await staffLogin();
+  for (const step of ['confirmed', 'picked_up', 'in_queue']) {
+    const r = await s(`/api/staff/orders/${n}/status`, { method: 'POST', body: { action: 'next' } });
+    assert.equal(r.data.order.status, step);
+  }
+  // can't wash, finish or deliver an unpriced order
+  let r = await s(`/api/staff/orders/${n}/status`, { method: 'POST', body: { action: 'next' } });
+  assert.equal(r.status, 400);
+  assert.match(r.data.error, /Weigh and price/);
+  r = await owner(`/api/staff/orders/${n}/status`, { method: 'POST', body: { action: 'set', status: 'completed' } });
+  assert.equal(r.status, 400);
+  // employee enters the weights
+  r = await s(`/api/staff/orders/${n}/items`, { method: 'PUT', body: { items: {} } });
+  assert.equal(r.data.field, 'items');
+  r = await s(`/api/staff/orders/${n}/items`, { method: 'PUT', body: { items: { [priceId('Basket')]: 1, [priceId('Wash, fold and iron')]: 3.5 } } });
+  assert.equal(r.status, 200);
+  assert.equal(r.data.order.total, undefined); // employees still see no money
+  assert.equal(r.data.order.weighLater, false);
+  assert.equal(r.data.order.lines.length, 2);
+  const priced = (await owner(`/api/staff/orders/${n}`)).data.order;
+  assert.equal(priced.subtotal, 950);
+  assert.equal(priced.discount, 95); // the customer's 10% code, applied on pricing
+  assert.equal(priced.total, 855);
+  r = await s(`/api/staff/orders/${n}/status`, { method: 'POST', body: { action: 'next' } });
+  assert.equal(r.data.order.status, 'spotting');
+  const t = await g('/api/track', { method: 'POST', body: { number: n, phone: '0709111222' } });
+  assert.equal(t.data.order.total, 855);
 });

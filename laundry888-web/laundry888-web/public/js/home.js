@@ -1,4 +1,4 @@
-import { $, api, esc, ksh, session, showErrors, clearErrors, estimate, itemRowsHtml, readItems, slotsFor, firstOpenDay, timeLabel } from './common.js';
+import { $, api, esc, ksh, session, showErrors, clearErrors, estimate, itemRowsHtml, readItems, slotsFor, firstOpenDay, timeLabel, lastBooking } from './common.js';
 
 const offerCard = (o) => `<div class="offer"><b>${esc(o.title)}</b><div>${esc(o.summary)}</div>
   ${o.description ? `<p class="small">${esc(o.description)}</p>` : ''}
@@ -48,7 +48,14 @@ else {
   fillTimes();
   setInterval(fillTimes, 60_000);
   $('#items').innerHTML = itemRowsHtml(pub.prices);
-  const upd = () => estimate(form, $('#lines'), $('#tot'));
+  const upd = () => {
+    estimate(form, $('#lines'), $('#tot'));
+    if (form.weighLater.checked) {
+      const nothing = !readItems(form) || !Object.values(readItems(form)).some((v) => Number(v) > 0);
+      $('#lines').insertAdjacentHTML('beforeend', '<div class="line"><span>We weigh and price it at pickup</span><span>✓</span></div>');
+      if (nothing) { $('#lines').firstElementChild?.remove(); $('#tot').textContent = 'After weighing'; }
+    }
+  };
   form.addEventListener('input', upd);
   upd();
   form.addEventListener('submit', async (e) => {
@@ -58,12 +65,13 @@ else {
     btn.disabled = true;
     const body = {
       location: form.location.value, pickupDate: form.pickupDate.value, pickupTime: form.pickupTime.value,
-      notes: form.notes.value, offerCode: form.offerCode.value, items: readItems(form),
+      notes: form.notes.value, offerCode: form.offerCode.value, items: readItems(form), weighLater: form.weighLater.checked,
       ...(guest ? { name: form.name.value, phone: form.phone.value } : {}),
     };
     try {
       const r = await api(guest ? '/book' : '/my/orders', { method: 'POST', body });
       if (!guest) { location.href = '/account?booked=' + encodeURIComponent(r.number); return; }
+      lastBooking.save({ number: r.number, phone: r.phone, name: r.name });
       form.hidden = true;
       const done = $('#done');
       done.hidden = false;
@@ -74,10 +82,11 @@ else {
           <p class="muted">Write it down. We'll confirm your pickup time soon.
           To see where your laundry is, open <a href="/track">Track an order</a> and enter this number with your phone number.</p>
           <p class="row-btns"><a class="btn pri" href="/track">Track my order</a><a class="btn" href="/">Done</a></p>
+          <p class="small muted" style="margin:0">Questions? Call <a href="tel:+254769404327">0769 404 327</a>.</p>
         </div>
-        <aside class="offer"><b>Don't miss out next time</b>
-          <ul><li>Member-only offers and discounts</li><li>See every step without typing your order number</li><li>Your details filled in when you book</li></ul>
-          <p style="margin-top:14px"><a class="btn white" href="/signup">Create a free account</a></p></aside></div>`;
+        <aside class="offer"><b>Keep this booking in a free account</b>
+          <ul><li>See every step without typing your order number</li><li>Member-only offers and discounts</li><li>Change or cancel your pickup yourself</li></ul>
+          <p style="margin-top:14px"><a class="btn white" href="/signup">Create account, keep booking</a></p></aside></div>`;
       done.scrollIntoView({ behavior: 'smooth', block: 'start' });
     } catch (err) {
       showErrors(form, err);

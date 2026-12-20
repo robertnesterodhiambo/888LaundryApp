@@ -112,6 +112,7 @@ function decorate(db, o) {
     id: o.id, number: o.number, service: o.service, location: o.location,
     pickupAt: o.pickup_at, deliverAt: o.deliver_at, status: o.status, statusLabel: labelFor(o.service, o.status),
     deliveryFee: o.delivery_fee, discount: o.discount, offerTitle: o.offer_title, notes: o.notes, source: o.source,
+    weighLater: !!o.weigh_later, offerId: o.offer_id,
     createdAt: o.created_at, updatedAt: o.updated_at,
     customer: { id: o.customer_id, name: o.customer_name, phone: o.customer_phone, code: o.customer_code, location: o.customer_location, hasAccount: o.customer_user_id != null },
     lines: lines.map((l) => ({ priceId: l.price_id, name: l.name, unit: l.unit, price: l.price, qty: l.qty, amount: lineAmount(l) })),
@@ -176,10 +177,30 @@ export function savePieces(db, orderId, counts, userId) {
 }
 
 /** What a customer may see about their own order (no staff names). */
+// Plain words for customers; the shop's own words (Spotting, En route...) stay on the staff side.
+const CUSTOMER_WORDS = {
+  pending: 'Booking received', confirmed: 'Pickup confirmed', picked_up: 'Picked up', in_queue: 'Waiting to be washed',
+  spotting: 'Removing stains', washing: 'Washing', drying: 'Drying', en_route: 'On the way to you', cancelled: 'Cancelled',
+};
+export function customerLabel(service, status) {
+  if (status === 'ready') return service === 'delivery' ? 'Ready, delivery next' : 'Ready for collection';
+  if (status === 'completed') return service === 'delivery' ? 'Delivered' : 'Collected';
+  return CUSTOMER_WORDS[status] || status;
+}
+// Customers may cancel or move their own pickup until the laundry has been collected.
+export const CUSTOMER_CAN_CHANGE = ['pending', 'confirmed'];
+
 export function customerView(o) {
-  const { history, payments, pieces, customer, ...rest } = o;
+  const { history, payments, pieces, customer, nextLabel, ...rest } = o;
   const { code, ...who } = customer; // the code name is for staff only
-  return { ...rest, customer: who, payments: payments.map(({ by, ...p }) => p), pieces: pieces && { list: pieces.list, total: pieces.total, at: pieces.at } };
+  return {
+    ...rest, customer: who,
+    statusLabel: customerLabel(o.service, o.status),
+    steps: o.steps.map((st) => ({ ...st, label: customerLabel(o.service, st.key) })),
+    canChange: o.service === 'delivery' && CUSTOMER_CAN_CHANGE.includes(o.status),
+    payments: payments.map(({ by, ...p }) => p),
+    pieces: pieces && { list: pieces.list, total: pieces.total, at: pieces.at },
+  };
 }
 
 function newNumber(db) {
@@ -200,7 +221,7 @@ function writeLines(db, orderId, quantities, keepPrices = {}) {
 }
 
 export function createOrder(db, { customerId, service, quantities, userId = null, source = 'staff', location = '',
-  pickupAt = null, deliverAt = null, deliveryFee = 0, discount = 0, offerId = null, notes = '', payment = null }) {
+  pickupAt = null, deliverAt = null, deliveryFee = 0, discount = 0, offerId = null, notes = '', payment = null, weighLater = false }) {
   const status = service === 'drop' ? 'in_queue' : source === 'online' ? 'pending' : 'confirmed';
   const deliv = service === 'delivery';
   return tx(db, () => {
@@ -212,6 +233,7 @@ export function createOrder(db, { customerId, service, quantities, userId = null
       number, customerId, service, deliv ? location : '', deliv ? pickupAt : null, deliv ? deliverAt : null, status,
       deliv ? deliveryFee : 0, discount, offerId, notes, source, userId, now, now);
     const id = Number(r.lastInsertRowid);
+    if (weighLater) db.prepare('UPDATE orders SET weigh_later = 1 WHERE id = ?').run(id);
     writeLines(db, id, quantities);
     db.prepare('INSERT INTO status_events (order_id, status, at, by_user) VALUES (?, ?, ?, ?)').run(id, status, now, userId);
     if (payment && payment.amount > 0) {
@@ -234,8 +256,26 @@ export function updateOrder(db, order, { service, location, pickupAt, deliverAt,
     const keep = {};
     for (const l of order.lines) if (l.priceId != null) keep[l.priceId] = l.price;
     writeLines(db, order.id, quantities, keep);
+    if (quantities.length) db.prepare('UPDATE orders SET weigh_later = 0 WHERE id = ?').run(order.id);
   });
 }
+
+/** Weigh and price: set an order's items and kilos (staff). Applies the customer's promo code if one is waiting. */
+export function priceOrder(db, order, quantities, offer) {
+  tx(db, () => {
+    const keep = {};
+    for (const l of order.lines) if (l.priceId != null) keep[l.priceId] = l.price;
+    writeLines(db, order.id, quantities, keep);
+    let discount = order.discount;
+    if (offer && !order.discount) {
+      const sub = quantities.reduce((a, { price, qty }) => a + Math.round((keep[price.id] ?? price.price) * qty), 0);
+      discount = discountFor(offer, sub);
+    }
+    db.prepare('UPDATE orders SET weigh_later = 0, discount = ?, updated_at = ? WHERE id = ?').run(discount, nowIso(), order.id);
+  });
+}
+// An order with nothing priced can't go further than this step.
+export const NEEDS_PRICE_AFTER = 'in_queue';
 
 export function setStatus(db, order, status, userId) {
   if (!STATUSES[status] || status === order.status) return;
