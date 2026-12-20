@@ -277,3 +277,32 @@ export const lastBooking = {
   save: (v) => { try { sessionStorage.setItem('lastBooking', JSON.stringify(v)); } catch { /* private mode */ } },
   get: () => { try { return JSON.parse(sessionStorage.getItem('lastBooking') || 'null'); } catch { return null; } },
 };
+
+// ---------- M-Pesa messages ----------
+/** Reads a pasted M-Pesa SMS: the code (e.g. ULJ9T6KXUO) and, for money received, the amount. */
+export function readMpesaSms(text) {
+  const t = String(text || '');
+  const up = t.toUpperCase();
+  let code = '';
+  for (const m of up.matchAll(/\b([A-Z][A-Z0-9]{9})\b/g)) {
+    if (/\d/.test(m[1]) && /[A-Z].*[A-Z]/.test(m[1])) { code = m[1]; break; }
+  }
+  const got = /received\s+Ksh\s?([\d,]+(?:\.\d{1,2})?)/i.exec(t);
+  return { code, amount: got ? Math.round(Number(got[1].replace(/,/g, ''))) : null, sender: (/from\s+([A-Za-z][A-Za-z ]+?)\s+(?:0\d|on\s)/i.exec(t) || [])[1]?.replace(/\s+/g, ' ') || '' };
+}
+/** Makes an M-Pesa code box accept a pasted SMS: keeps just the code and fills the amount box. */
+export function mpesaBox(codeInput, amountInput) {
+  const tidy = () => {
+    const v = codeInput.value;
+    if (v.length <= 12) { codeInput.value = v.toUpperCase().replace(/\s+/g, ''); return; }
+    const { code, amount, sender } = readMpesaSms(v);
+    if (!code) return;
+    codeInput.value = code;
+    if (amount && amountInput) amountInput.value = amount;
+    toast(`From the message: code ${code}${amount ? ', KSh ' + amount.toLocaleString('en-KE') : ''}${sender ? ' from ' + sender : ''}. Check it matches.`);
+  };
+  codeInput.addEventListener('input', tidy);
+  codeInput.setAttribute('placeholder', 'e.g. ULJ9T6KXUO, or paste the M-Pesa message');
+  codeInput.setAttribute('autocomplete', 'off');
+  codeInput.setAttribute('spellcheck', 'false');
+}

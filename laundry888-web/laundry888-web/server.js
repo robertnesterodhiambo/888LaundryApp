@@ -9,7 +9,7 @@ import { startBackups } from './lib/backup.js';
 import {
   BUSINESS, normalizePhone, validPhone, nairobiDate, nowIso, STATUSES, CLOSED,
   liveOffers, publicOffer, offerIsLive, discountFor, loadOrder, loadOrders, customerView, employeeView, CUSTOMER_CAN_CHANGE,
-  createOrder, updateOrder, setStatus, EXPENSE_CATEGORIES, PIECES, readPieces, savePieces, cleanCode, listView, BALANCE_SQL, priceOrder, NEEDS_PRICE_AFTER, flowOf, slotProblem, HOURS, HOURS_TEXT, nairobiNowLocal,
+  createOrder, updateOrder, setStatus, EXPENSE_CATEGORIES, PIECES, readPieces, savePieces, cleanCode, findMpesaCode, listView, BALANCE_SQL, priceOrder, NEEDS_PRICE_AFTER, flowOf, slotProblem, HOURS, HOURS_TEXT, nairobiNowLocal,
 } from './lib/logic.js';
 import {
   hashPassword, checkPassword, passwordProblem, startSession, endSession, loadUser, isStaff,
@@ -380,8 +380,7 @@ export function createApp(db) {
       const amount = money(req.body.payAmount, 'payAmount');
       if (amount > 0) {
         const method = req.body.payMethod === 'cash' ? 'cash' : 'mpesa';
-        const code = text(req.body.payCode, 20).toUpperCase();
-        if (method === 'mpesa' && !code) throw new Bad('Add the M-Pesa code.', 'payCode');
+        const code = method === 'mpesa' ? checkMpesa(String(req.body.payCode ?? '').slice(0, 400), 'payCode') : '';
         payment = { amount, method, code };
       }
     } else {
@@ -407,6 +406,15 @@ export function createApp(db) {
     updateOrder(db, o, d);
     res.json({ number: o.number });
   });
+
+  /** Checks an M-Pesa code: right shape, and not already used for another payment. */
+  function checkMpesa(raw, field) {
+    if (!String(raw ?? '').trim()) throw new Bad('Add the M-Pesa code so the payment can be checked.', field);
+    const code = findMpesaCode(raw);
+    if (!code) throw new Bad('That is not an M-Pesa code. It has 10 capital letters and numbers, like ULJ9T6KXUO.', field);
+    if (db.prepare('SELECT 1 FROM payments WHERE code = ?').get(code)) throw new Bad(`The M-Pesa code ${code} has already been recorded. Check it isn't the same payment twice.`, field);
+    return code;
+  }
 
   // Find a returning customer for a new order. Employees get a few matches, never the whole list,
   // and only the last 3 digits of the phone; the owner sees full numbers.
@@ -484,8 +492,7 @@ export function createApp(db) {
     const amount = money(req.body.amount, 'amount', { required: true });
     if (amount <= 0) throw new Bad('Enter an amount above zero.', 'amount');
     const method = req.body.method === 'cash' ? 'cash' : 'mpesa';
-    const code = text(req.body.code, 20).toUpperCase();
-    if (method === 'mpesa' && !code) throw new Bad('Add the M-Pesa code so the payment can be checked.', 'code');
+    const code = method === 'mpesa' ? checkMpesa(String(req.body.code ?? '').slice(0, 400), 'code') : '';
     db.prepare('INSERT INTO payments (order_id, amount, method, code, received_at, recorded_by) VALUES (?, ?, ?, ?, ?, ?)')
       .run(o.id, amount, method, code, nowIso(), req.user.id);
     res.status(201).json({ order: loadOrder(db, 'o.id = ?', o.id) });

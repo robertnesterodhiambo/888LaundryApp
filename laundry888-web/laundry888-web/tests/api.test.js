@@ -560,3 +560,27 @@ test('owner switches offers off and on, and deletes them', async () => {
   assert.equal(db.prepare('SELECT discount FROM orders WHERE number = ?').get(used[0].number).discount, 5);
   assert.equal((await (await staffLogin())(`/api/owner/offers/1`, { method: 'DELETE' })).status, 403); // employees cannot
 });
+
+test('M-Pesa codes: real format only, never twice, and a pasted SMS works', async () => {
+  const owner = await staffLogin('owner', 'Owner-pass-123');
+  const { data } = await owner('/api/staff/orders', { method: 'POST', body: { name: 'Mpesa Test', phone: '0711000999', service: 'drop', items: { [priceId('Basket')]: 3 } } });
+  const pay = (code, amount = 100) => owner(`/api/staff/orders/${data.number}/payments`, { method: 'POST', body: { amount, method: 'mpesa', code } });
+  for (const bad of ['abc', 'ABCDEFGHIJ', '1234567890', 'ULJ9T6KXU', 'ULJ9T6KXUOO', '']) {
+    const r = await pay(bad);
+    assert.equal(r.status, 400, bad);
+    assert.equal(r.data.field, 'code');
+  }
+  assert.equal((await pay('ulj9t6kxuo')).status, 201);                 // lower case is fine
+  const again = await pay('ULJ9T6KXUO');
+  assert.equal(again.status, 400);
+  assert.match(again.data.error, /already been recorded/);
+  const sms = 'ULJ2V7CKHD Confirmed.You have received Ksh600.00 from Vivian  njoroge on 19/12/26 at 3:32 PM  New Pochi balance is Ksh1,300.00.';
+  assert.equal((await pay(sms, 600)).status, 201);
+  const o = (await owner(`/api/staff/orders/${data.number}`)).data.order;
+  assert.deepEqual(o.payments.map((p) => p.code), ['ULJ9T6KXUO', 'ULJ2V7CKHD']);
+  // cash needs no code
+  assert.equal((await owner(`/api/staff/orders/${data.number}/payments`, { method: 'POST', body: { amount: 50, method: 'cash', code: '' } })).status, 201);
+  // a new walk-in order with a payment is checked the same way
+  const r = await owner('/api/staff/orders', { method: 'POST', body: { name: 'Mpesa Two', phone: '0711000888', service: 'drop', items: { [priceId('Duvet')]: 1 }, payAmount: 500, payMethod: 'mpesa', payCode: 'ULJ2V7CKHD' } });
+  assert.equal(r.data.field, 'payCode');
+});

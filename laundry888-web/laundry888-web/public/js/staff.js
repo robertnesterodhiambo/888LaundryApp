@@ -2,7 +2,7 @@
 import {
   $, $$, api, esc, ksh, session, stepsHtml, progressHtml, summaryHtml, pill, lineText, fmtTime, fmtLocal, fmtDay,
   showErrors, clearErrors, toast, estimate, itemRowsHtml, readItems, icon, logoHtml, logout, emptyHtml,
-  pieceInputsHtml, readPieceInputs, pieceTotal, piecesChipsHtml, slotsFor, firstOpenDay, timeLabel,
+  pieceInputsHtml, readPieceInputs, pieceTotal, piecesChipsHtml, slotsFor, firstOpenDay, timeLabel, mpesaBox,
 } from './common.js';
 
 const nowLocal = () => new Date(Date.now() + 3 * 3600e3).toISOString().slice(0, 16); // shop time (Nairobi)
@@ -241,6 +241,7 @@ async function orderView(number) {
   });
   $('#print')?.addEventListener('click', () => { $('#receipt').innerHTML = receiptHtml(o); window.print(); });
   const pay = $('#pay');
+  if (pay) mpesaBox(pay.code, pay.amount);
   pay?.addEventListener('submit', async (e) => {
     e.preventDefault(); clearErrors(pay);
     try {
@@ -362,6 +363,7 @@ async function orderFormView(number) {
     });
     find.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); $('button[data-i]', results)?.click(); } });
   }
+  if (f.payCode) mpesaBox(f.payCode, f.payAmount);
   const showDeliv = () => $$('.deliv', f).forEach((el) => { el.hidden = f.service.value !== 'delivery'; });
   const upd = () => estimate(f, $('#lines'), $('#tot'), owner);
   f.addEventListener('input', upd); f.addEventListener('change', showDeliv); upd(); showDeliv();

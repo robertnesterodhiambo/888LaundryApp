@@ -354,3 +354,17 @@ export function listView(o) {
 /** SQL that works out an order's balance, so unpaid orders can be found without loading every order. */
 export const BALANCE_SQL = `(MAX(0, COALESCE((SELECT SUM(CAST(ROUND(l.price * l.qty) AS INTEGER)) FROM order_lines l WHERE l.order_id = o.id), 0)
   + o.delivery_fee - o.discount) - COALESCE((SELECT SUM(p.amount) FROM payments p WHERE p.order_id = o.id), 0))`;
+
+// ---------- M-Pesa codes ----------
+// Safaricom codes look like ULJ9T6KXUO: 10 capital letters and numbers, starting with a letter.
+const MPESA_RE = /\b([A-Z][A-Z0-9]{9})\b/g;
+const looksLikeCode = (c) => /^[A-Z][A-Z0-9]{9}$/.test(c) && /\d/.test(c) && /[A-Z].*[A-Z]/.test(c);
+
+/** Takes what staff typed or pasted (just the code, or the whole SMS) and returns the code, or '' if none. */
+export function findMpesaCode(raw) {
+  const text = String(raw ?? '').toUpperCase().trim();
+  const compact = text.replace(/\s+/g, '');
+  if (looksLikeCode(compact)) return compact;
+  for (const m of text.matchAll(MPESA_RE)) if (looksLikeCode(m[1])) return m[1];
+  return '';
+}
