@@ -26,14 +26,15 @@ A web app for the laundry. Customers log in to book pickups and follow their ord
 - See **only orders that aren't delivered yet**: In progress, New bookings and Ready. Finished orders disappear from their view.
 - Move orders through the steps ("Mark as …", undo, jump to a step), and see pickups and deliveries for the day.
 - **Clothes count:** on each order, note how many pieces came in: shirts and tops, trousers and bottoms, socks (pairs), odd socks, towels, bedding, curtains, duvets, mats, shoes (pairs), bags and carpets. The app saves who counted and when. Customers see the count in their account and on the Track page, and it prints on the receipt. The order list shows "Not counted yet" until it's done.
-- **No money:** they don't see prices, totals, paid or unpaid, payments or reports, and they can't record payments, change delivery fees or discounts, or cancel orders.
+- **Payments:** they see each order's bill and balance, open the **Unpaid** list (including delivered orders that still owe), print receipts and record M-Pesa or cash payments. Each payment is saved with their name as "Confirmed by" and they can't change or delete it.
+- **No shop money:** they don't see the Money page, daily or monthly totals, expenses, profit, the customer list, prices, offers or staff. They can't change delivery fees or discounts, or cancel orders.
 - Can enter orders only for customers already on the list, found with the **Find a returning customer** search (code name, name or phone). They **can't add customers or staff**, and the search shows only a few matches with the phone partly hidden (••• ••• 678).
 - **Customer code names:** employees and the owner can give a customer a short code such as MAMA-JOY or OLD-7, from the order page. Codes are unique, only staff see them, and they make returning customers who call in quick to find.
 
 **Owner (admin) only**
 - **Customers:** the full list with name, phone, building or location, and orders. Add and edit customers, and see who wants offers.
 - **Staff:** the list of employees; add them, change their passwords or switch them off.
-- **Money:** today and this month, M-Pesa vs cash, the last 14 days, who still owes, every payment, plus expenses and profit for the month.
+- **Money:** today and this month, M-Pesa vs cash, the last 14 days, who still owes, every payment, totals confirmed by each person (to spot a wrong M-Pesa code and who entered it), plus expenses and profit for the month.
 - **Expenses:** record rent, water, electricity, detergent, salaries, transport, repairs and other costs. See the month's money in, expenses and profit, with a breakdown by category.
 - **Payments, prices and offers:** record payments (each one is stamped "Confirmed by" with the name of the account that was logged in, shown on the order, the Money page and the receipt), print receipts, edit prices, create offers, see finished orders and cancel orders.
 

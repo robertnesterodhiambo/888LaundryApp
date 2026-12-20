@@ -299,14 +299,16 @@ export function createApp(db) {
   // ---------------- staff ----------------
   const staff = express.Router();
   api.use('/staff', requireStaff, staff);
-  // Employees see the work (orders not yet delivered) but no money. The owner sees everything.
+  // Employees see the work (orders not yet delivered, plus delivered orders still owing) and each order's bill,
+  // so they can collect and record payments. Shop totals, expenses and the customer list stay with the owner.
   const isOwner = (req) => req.user.role === 'owner';
   const shown = (req, o) => (isOwner(req) ? o : employeeView(o));
-  const notForEmployee = (req, o) => !isOwner(req) && o.closed;
+  const stillOwing = (o) => o.status !== 'cancelled' && o.balance > 0;
+  const notForEmployee = (req, o) => !isOwner(req) && o.closed && !stillOwing(o);
 
   staff.get('/orders', (req, res) => {
     let f = text(req.query.filter, 10) || 'active';
-    if (!isOwner(req) && !['active', 'pending', 'ready'].includes(f)) f = 'active';
+    if (!isOwner(req) && !['active', 'pending', 'ready', 'unpaid'].includes(f)) f = 'active';
     const q = text(req.query.q, 60);
     const where = [], args = [];
     if (q) { where.push('(o.number LIKE ? OR c.name LIKE ? OR c.phone LIKE ? OR c.code LIKE ?)'); args.push(`%${q}%`, `%${q}%`, `%${q}%`, `%${q}%`); }
@@ -327,7 +329,7 @@ export function createApp(db) {
 
   staff.get('/orders/:number', (req, res) => {
     const o = loadOrder(db, 'o.number = ?', req.params.number);
-    if (!o || notForEmployee(req, o)) return res.status(404).json({ error: 'Order not found. Finished orders are only shown to the owner.' });
+    if (!o || notForEmployee(req, o)) return res.status(404).json({ error: 'Order not found. Finished, paid orders are only shown to the owner.' });
     const statuses = Object.entries(STATUSES).filter(([key]) => isOwner(req) || key !== 'cancelled').map(([key, label]) => ({ key, label }));
     res.json({ order: shown(req, o), statuses });
   });
@@ -376,14 +378,13 @@ export function createApp(db) {
       c = { id: Number(id) };
     }
     let payment = null;
-    if (isOwner(req)) {
-      const amount = money(req.body.payAmount, 'payAmount');
-      if (amount > 0) {
-        const method = req.body.payMethod === 'cash' ? 'cash' : 'mpesa';
-        const code = method === 'mpesa' ? checkMpesa(String(req.body.payCode ?? '').slice(0, 400), 'payCode') : '';
-        payment = { amount, method, code };
-      }
-    } else {
+    const payAmount = money(req.body.payAmount, 'payAmount');
+    if (payAmount > 0) {
+      const method = req.body.payMethod === 'cash' ? 'cash' : 'mpesa';
+      const code = method === 'mpesa' ? checkMpesa(String(req.body.payCode ?? '').slice(0, 400), 'payCode') : '';
+      payment = { amount: payAmount, method, code };
+    }
+    if (!isOwner(req)) {
       d.deliveryFee = 0;
       d.discount = 0;
     }
@@ -486,16 +487,18 @@ export function createApp(db) {
     res.json({ order: notForEmployee(req, after) ? null : shown(req, after), finished: after.closed });
   });
 
-  staff.post('/orders/:number/payments', requireOwner, (req, res) => {
+  // Owner and employees can record payments. Whoever is logged in is saved as "Confirmed by", and can't change it later.
+  staff.post('/orders/:number/payments', (req, res) => {
     const o = loadOrder(db, 'o.number = ?', req.params.number);
-    if (!o) return res.status(404).json({ error: 'Order not found.' });
+    if (!o || notForEmployee(req, o)) return res.status(404).json({ error: 'Order not found.' });
+    if (o.status === 'cancelled') throw new Bad('This order was cancelled. Ask the owner.', 'amount');
     const amount = money(req.body.amount, 'amount', { required: true });
     if (amount <= 0) throw new Bad('Enter an amount above zero.', 'amount');
     const method = req.body.method === 'cash' ? 'cash' : 'mpesa';
     const code = method === 'mpesa' ? checkMpesa(String(req.body.code ?? '').slice(0, 400), 'code') : '';
     db.prepare('INSERT INTO payments (order_id, amount, method, code, received_at, recorded_by) VALUES (?, ?, ?, ?, ?, ?)')
       .run(o.id, amount, method, code, nowIso(), req.user.id);
-    res.status(201).json({ order: loadOrder(db, 'o.id = ?', o.id) });
+    res.status(201).json({ order: shown(req, loadOrder(db, 'o.id = ?', o.id)) });
   });
 
   staff.get('/pickups', (req, res) => {
@@ -540,6 +543,10 @@ export function createApp(db) {
       days, owing: owing.map((o) => ({ number: o.number, customer: o.customer.name, status: o.statusLabel, balance: o.balance })),
       owingTotal: db.prepare(`SELECT COALESCE(SUM(b), 0) t FROM (SELECT ${BALANCE_SQL} AS b FROM orders o WHERE o.status <> 'cancelled') WHERE b > 0`).get().t,
       payments, show,
+      byPerson: db.prepare(`SELECT COALESCE(u.name, '—') AS name, COUNT(*) AS n, SUM(p.amount) AS total,
+          SUM(CASE WHEN p.method = 'mpesa' THEN p.amount ELSE 0 END) AS mpesa, SUM(CASE WHEN p.method = 'cash' THEN p.amount ELSE 0 END) AS cash
+        FROM payments p LEFT JOIN users u ON u.id = p.recorded_by
+        WHERE ${show === 'today' ? `${local} = ?` : `substr(${local},1,7) = ?`} GROUP BY p.recorded_by ORDER BY total DESC`).all(show === 'today' ? today : month),
     });
   });
 

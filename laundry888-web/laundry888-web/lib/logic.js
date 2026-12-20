@@ -297,9 +297,9 @@ export function setStatus(db, order, status, userId) {
 }
 
 /** What an employee may see about an order: the work, not the money. */
+/** What an employee sees of an order: everything needed to do the work and collect payment. */
 export function employeeView(o) {
-  const { subtotal, total, paid, balance, payments, deliveryFee, discount, offerTitle, ...rest } = o;
-  return { ...rest, lines: o.lines.map(({ price, amount, ...l }) => l) };
+  return o;
 }
 
 export const EXPENSE_CATEGORIES = ['Rent', 'Water', 'Electricity', 'Detergent and supplies', 'Salaries', 'Transport', 'Repairs and machines', 'Other'];

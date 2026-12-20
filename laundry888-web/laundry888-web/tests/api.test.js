@@ -119,11 +119,12 @@ test('employee moves an order through every step; history records who', async ()
       await s(`/api/staff/orders/${data.number}/pieces`, { method: 'PUT', body: { pieces: { shirts: 5, trousers: 3 } } });
     }
     const r = await s(`/api/staff/orders/${data.number}/status`, { method: 'POST', body: { action: 'next' } });
-    if (want === 'completed') { assert.equal(r.data.order, null); assert.equal(r.data.finished, true); }
+    // delivered but not paid: the employee can still see it to collect the money
+    if (want === 'completed') { assert.equal(r.data.finished, true); assert.ok(r.data.order.balance > 0); }
     else assert.equal(r.data.order.status, want);
   }
-  // Finished orders disappear for employees; the owner still sees them.
-  assert.equal((await s(`/api/staff/orders/${data.number}`)).status, 404);
+  // Delivered and unpaid stays visible to employees until it's paid.
+  assert.equal((await s(`/api/staff/orders/${data.number}`)).status, 200);
   const owner = await staffLogin('owner', 'Owner-pass-123');
   const o = (await owner(`/api/staff/orders/${data.number}`)).data.order;
   assert.equal(o.statusLabel, 'Delivered');
@@ -221,25 +222,48 @@ test('order numbers count up within the day', async () => {
   assert.ok(nums.at(-1).endsWith('-' + String(nums.length).padStart(2, '0')));
 });
 
-test('employees see orders in progress but no money, and cannot take payments', async () => {
+test('employees see each bill, take payments under their own name and see the Unpaid list, but no shop totals', async () => {
   const owner = await staffLogin('owner', 'Owner-pass-123');
   const { data } = await owner('/api/staff/orders', { method: 'POST', body: { name: 'Hana', phone: '0788000111', service: 'drop', items: { [priceId('Basket')]: 1 }, payAmount: 200, payMethod: 'cash' } });
   const s = await staffLogin();
-  const list = await s('/api/staff/orders?filter=unpaid');      // not allowed: falls back to in-progress
+  const list = await s('/api/staff/orders?filter=unpaid');
   const mine = list.data.orders.find((o) => o.number === data.number);
-  assert.ok(mine);
-  for (const k of ['total', 'paid', 'balance', 'payments', 'deliveryFee', 'discount']) assert.equal(mine[k], undefined, k);
-  assert.equal(mine.lines[0].price, undefined);
+  assert.ok(mine, 'on the Unpaid list');
+  assert.equal(mine.balance, 400);
+  assert.ok(list.data.orders.every((o) => o.balance > 0));
   const one = (await s(`/api/staff/orders/${data.number}`)).data;
-  assert.equal(one.order.balance, undefined);
+  assert.equal(one.order.total, 600);
   assert.ok(!one.statuses.some((x) => x.key === 'cancelled'));
-  assert.equal((await s(`/api/staff/orders/${data.number}/payments`, { method: 'POST', body: { amount: 100, method: 'cash' } })).status, 403);
+  // the employee records a payment; their name is saved as who confirmed it
+  const paid = await s(`/api/staff/orders/${data.number}/payments`, { method: 'POST', body: { amount: 400, method: 'mpesa', code: 'ULJ9T6AAAA' } });
+  assert.equal(paid.status, 201);
+  assert.equal(paid.data.order.balance, 0);
+  const p = (await owner(`/api/staff/orders/${data.number}`)).data.order.payments.at(-1);
+  const who = (await s('/api/me')).data.user.name;
+  assert.equal(p.by, who);
+  assert.equal((await s(`/api/staff/orders/${data.number}/payments`, { method: 'POST', body: { amount: 10, method: 'mpesa', code: 'xyz' } })).status, 400);
+  // still owner-only: shop money, cancelling, finished list, discounts
+  assert.equal((await s('/api/owner/money')).status, 403);
   assert.equal((await s(`/api/staff/orders/${data.number}/status`, { method: 'POST', body: { action: 'set', status: 'cancelled' } })).status, 400);
   const done = await s('/api/staff/orders?filter=done');
   assert.ok(done.data.orders.every((o) => !o.closed));
-  // Employees can't change money when editing
   await s(`/api/staff/orders/${data.number}`, { method: 'PUT', body: { name: 'Hana', service: 'drop', items: { [priceId('Basket')]: 1 }, discount: 600 } });
   assert.equal((await owner(`/api/staff/orders/${data.number}`)).data.order.discount, 0);
+  // the owner sees totals per person
+  const m = (await owner('/api/owner/money?show=today')).data;
+  assert.ok(m.byPerson.some((b) => b.name === who && b.total >= 400));
+});
+
+test('employees can open a delivered order that still owes, to collect the money', async () => {
+  const owner = await staffLogin('owner', 'Owner-pass-123');
+  const { data } = await owner('/api/staff/orders', { method: 'POST', body: { name: 'Owes Later', phone: '0788000222', service: 'drop', items: { [priceId('Duvet')]: 1 } } });
+  await owner(`/api/staff/orders/${data.number}/pieces`, { method: 'PUT', body: { pieces: { duvets: 1 } } });
+  await owner(`/api/staff/orders/${data.number}/status`, { method: 'POST', body: { action: 'set', status: 'completed' } });
+  const s = await staffLogin();
+  const o = (await s(`/api/staff/orders/${data.number}`)).data.order;
+  assert.equal(o.balance, 500);
+  assert.equal((await s(`/api/staff/orders/${data.number}/payments`, { method: 'POST', body: { amount: 500, method: 'cash' } })).status, 201);
+  assert.equal((await s(`/api/staff/orders/${data.number}`)).status, 404);   // paid and finished: owner only now
 });
 
 test('only the owner adds customers; employees can only order for listed customers', async () => {
@@ -523,7 +547,7 @@ test('weigh later: employee enters weights, price and promo are worked out, no w
   assert.equal(r.data.field, 'items');
   r = await s(`/api/staff/orders/${n}/items`, { method: 'PUT', body: { items: { [priceId('Basket')]: 1, [priceId('Wash, fold and iron')]: 3.5 } } });
   assert.equal(r.status, 200);
-  assert.equal(r.data.order.total, undefined); // employees still see no money
+  assert.ok(r.data.order.total > 0); // employees see the price to collect it
   assert.equal(r.data.order.weighLater, false);
   assert.equal(r.data.order.lines.length, 2);
   const priced = (await owner(`/api/staff/orders/${n}`)).data.order;

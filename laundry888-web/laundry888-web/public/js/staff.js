@@ -38,6 +38,8 @@ const loadPieceKinds = async () => (pieceKinds ??= (await api('/staff/pieces')).
 const me = await session();
 if (!me.user || me.user.role === 'customer') location.replace('/login?next=/staff');
 const owner = me.user?.role === 'owner';
+// Everyone sees each order's bill so they can collect payment. Shop totals and owner pages stay with the owner.
+const bills = true;
 const view = $('#view');
 
 // ---------- menus: side menu on computers, tab bar on phones ----------
@@ -101,7 +103,7 @@ let listState = { filter: 'active', q: '' };
 async function ordersView() {
   const { orders, counts } = await api(`/staff/orders?filter=${listState.filter}&q=${encodeURIComponent(listState.q)}`);
   const tabs = owner ? [['active', 'Active'], ['pending', 'New bookings'], ['ready', 'Ready'], ['unpaid', 'Unpaid'], ['done', 'Finished']]
-    : [['active', 'In progress'], ['pending', 'New bookings'], ['ready', 'Ready']];
+    : [['active', 'In progress'], ['pending', 'New bookings'], ['ready', 'Ready'], ['unpaid', 'Unpaid']];
   const hour = Number(new Date().toLocaleString('en-GB', { hour: 'numeric', hour12: false, timeZone: 'Africa/Nairobi' }));
   const hello = hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening';
   const n = { active: counts.active, pending: counts.pending, ready: counts.ready };
@@ -125,7 +127,7 @@ const orderCard = (o) => `<a class="card ocard" href="#order/${encodeURIComponen
   <span class="small">${esc(o.lines.map(lineText).join(', '))}${!o.lines.length ? ` <span class="pill st-pending">Weigh and price</span>` : ''}</span>
   <span class="meta" style="display:flex;gap:6px;align-items:center">${icon('shirt')} ${o.pieces ? `${o.pieces.total} piece${o.pieces.total === 1 ? '' : 's'} counted` : '<span style="color:var(--warn)">Not counted yet</span>'}</span>
   ${o.pickupAt && ['pending', 'confirmed'].includes(o.status) ? `<span class="meta" style="display:flex;gap:6px;align-items:center">${icon('calendar')} Pickup ${esc(fmtLocal(o.pickupAt))}</span>` : ''}
-  <div class="foot">${owner ? `<span>Total <b>${ksh(o.total)}</b></span>${o.balance ? `<span class="owe">Owes ${ksh(o.balance)}</span>` : '<span class="paid">Paid</span>'}`
+  <div class="foot">${bills ? `<span>Total <b>${ksh(o.total)}</b></span>${o.balance ? `<span class="owe">Owes ${ksh(o.balance)}</span>` : '<span class="paid">Paid</span>'}`
     : `<span class="meta">Received ${esc(fmtTime(o.createdAt))}</span><span class="meta">${esc(o.nextLabel ? 'Next: ' + o.nextLabel : '')}</span>`}</div></a>`;
 
 // ---------------- one order ----------------
@@ -133,7 +135,7 @@ async function orderView(number) {
   const [{ order: o, statuses }, kinds, pub] = await Promise.all([api('/staff/orders/' + encodeURIComponent(number)), loadPieceKinds(), api('/public')]);
   const unpriced = !o.lines.length;
   view.innerHTML = `${head(esc(o.customer.name), `Order ${esc(o.number)} · ${o.service === 'delivery' ? 'Pickup and delivery' : 'Drop-off'}`,
-      `${pill(o)}${owner ? `<button class="btn sm" type="button" id="print">${icon('print')} Receipt</button>` : ''}<a class="btn sm" href="#edit/${encodeURIComponent(o.number)}">Edit</a>`,
+      `${pill(o)}${bills ? `<button class="btn sm" type="button" id="print">${icon('print')} Receipt</button>` : ''}<a class="btn sm" href="#edit/${encodeURIComponent(o.number)}">Edit</a>`,
       `<a class="crumb" href="#orders">${icon('back')} All orders</a>`)}
     <div class="card" style="display:flex;flex-wrap:wrap;gap:10px 28px;margin-bottom:22px;font-size:15px">
       <span style="display:inline-flex;gap:8px;align-items:center">${icon('phone')} ${esc(o.customer.phone)}</span>
@@ -149,7 +151,7 @@ async function orderView(number) {
         <button class="btn sm pri" id="code-save" hidden>Save</button>
       </form>
       ${!o.pieces && !o.closed ? `<p class="msg" style="margin:6px 0 0;width:100%;background:var(--warn-soft)"><b>Not counted yet.</b> Count the clothes in <b>Clothes count</b> before spotting and washing. The order can't move past "In queue" until the count is saved.</p>` : ''}
-      ${unpriced ? `<p class="msg" style="margin:6px 0 0;width:100%;background:var(--warn-soft)"><b>Not priced yet.</b> ${o.weighLater ? 'The customer asked us to weigh it. ' : ''}After pickup, weigh it and enter the kilos and items in <b>Weigh and price</b>. It can't go to washing until then.${o.offerTitle && owner ? ` Their promo "${esc(o.offerTitle)}" is applied automatically.` : ''}</p>` : ''}
+      ${unpriced ? `<p class="msg" style="margin:6px 0 0;width:100%;background:var(--warn-soft)"><b>Not priced yet.</b> ${o.weighLater ? 'The customer asked us to weigh it. ' : ''}After pickup, weigh it and enter the kilos and items in <b>Weigh and price</b>. It can't go to washing until then.${o.offerTitle && bills ? ` Their promo "${esc(o.offerTitle)}" is applied automatically.` : ''}</p>` : ''}
       ${o.notes ? `<p class="msg" style="margin:6px 0 0;width:100%">Note: ${esc(o.notes)}</p>` : ''}
     </div>
     <div class="two">
@@ -171,10 +173,10 @@ async function orderView(number) {
       <aside>
         ${unpriced ? `<form id="weigh" class="card" novalidate style="margin-bottom:14px;border-color:var(--warn)">
           <h3 style="margin-bottom:4px">Weigh and price</h3>
-          <p class="small muted" style="margin:0 0 12px">Enter the kilos and items. ${owner ? 'The price is worked out from your price list.' : 'The price is worked out automatically.'}</p>
+          <p class="small muted" style="margin:0 0 12px">Enter the kilos and items. ${bills ? 'The price is worked out from your price list.' : 'The price is worked out automatically.'}</p>
           <p class="msg form-msg" hidden></p>
-          <div class="group" data-field="items">${itemRowsHtml(pub.prices, {}, owner)}</div>
-          <div class="count-total"><span id="wtotal">${owner ? 'KSh 0' : ''}</span><button class="btn pri">Save weights</button></div>
+          <div class="group" data-field="items">${itemRowsHtml(pub.prices, {}, bills)}</div>
+          <div class="count-total"><span id="wtotal">${bills ? 'KSh 0' : ''}</span><button class="btn pri">Save weights</button></div>
         </form>` : ''}
         <form id="count" class="card" novalidate style="margin-bottom:14px">
           <div style="display:flex;justify-content:space-between;gap:10px;align-items:start;flex-wrap:wrap">
@@ -186,15 +188,15 @@ async function orderView(number) {
           ${pieceInputsHtml(kinds, o.pieces?.counts)}
           <div class="count-total"><span>Total <b id="ptotal">0</b> pieces</span><button class="btn pri">Save count</button></div>
         </form>
-        ${owner ? `<div class="card"><h3>Bill</h3>${unpriced ? '<p class="muted" style="margin:0">Not priced yet. Weigh it first.</p>' : summaryHtml(o)}</div>` : `<div class="card"><h3>Items</h3><table><tbody>${o.lines.map((l) => `<tr><td>${esc(lineText(l))}</td></tr>`).join('')}</tbody></table></div>`}
-        ${owner && o.balance && !unpriced ? `<form id="pay" class="card" style="margin-top:14px" novalidate>
+        ${bills ? `<div class="card"><h3>Bill</h3>${unpriced ? '<p class="muted" style="margin:0">Not priced yet. Weigh it first.</p>' : summaryHtml(o)}</div>` : `<div class="card"><h3>Items</h3><table><tbody>${o.lines.map((l) => `<tr><td>${esc(lineText(l))}</td></tr>`).join('')}</tbody></table></div>`}
+        ${bills && o.balance && !unpriced ? `<form id="pay" class="card" style="margin-top:14px" novalidate>
           <h3>Record a payment</h3><p class="msg form-msg" hidden></p>
           <div class="fields">
             <label>Amount (KSh)<input name="amount" data-field="amount" type="number" min="1" inputmode="numeric" value="${o.balance}"></label>
             <label>Method<select name="method"><option value="mpesa">M-Pesa</option><option value="cash">Cash</option></select></label>
             <label class="full">M-Pesa code<input name="code" data-field="code" autocapitalize="characters"></label>
           </div><p><button class="btn pri">Save payment</button></p></form>` : ''}
-        ${owner && o.payments.length ? `<div class="card" style="margin-top:14px"><h3>Payments</h3><table class="small"><tbody>${o.payments.map((p) =>
+        ${bills && o.payments.length ? `<div class="card" style="margin-top:14px"><h3>Payments</h3><table class="small"><tbody>${o.payments.map((p) =>
           `<tr><td>${esc(fmtTime(p.at))}<br><span class="muted">${p.method === 'mpesa' ? 'M-Pesa' : 'Cash'} ${esc(p.code)}</span></td><td class="num"><b>${ksh(p.amount)}</b><br><span class="small muted">Confirmed by ${esc(p.by || '—')}</span></td></tr>`).join('')}</tbody></table></div>` : ''}
       </aside>
     </div>`;
@@ -210,13 +212,13 @@ async function orderView(number) {
   $('#set').addEventListener('submit', (e) => { e.preventDefault(); status({ action: 'set', status: e.target.status.value }); });
   const wf = $('#weigh');
   if (wf) {
-    const sum = () => { if (owner) $('#wtotal').textContent = 'Total ' + ksh($$('input.qty', wf).reduce((a, i) => a + Math.round((Number(i.value) || 0) * Number(i.dataset.price)), 0)); };
+    const sum = () => { if (bills) $('#wtotal').textContent = 'Total ' + ksh($$('input.qty', wf).reduce((a, i) => a + Math.round((Number(i.value) || 0) * Number(i.dataset.price)), 0)); };
     wf.addEventListener('input', sum);
     wf.addEventListener('submit', async (e) => {
       e.preventDefault(); clearErrors(wf);
       try {
         const r = await api(`/staff/orders/${encodeURIComponent(o.number)}/items`, { method: 'PUT', body: { items: readItems(wf) } });
-        toast(owner ? `Priced: ${ksh(r.order.total)}` : 'Weights saved. The order is priced.'); orderView(number);
+        toast(bills ? `Priced: ${ksh(r.order.total)}` : 'Weights saved. The order is priced.'); orderView(number);
       } catch (err) { showErrors(wf, err); }
     });
   }
@@ -305,7 +307,7 @@ async function orderFormView(number) {
           <p class="small muted full deliv" style="margin:0">Working hours: ${esc(pub.business.hoursText)}. Only open times after now can be chosen.</p>
         </div>
         <h3 style="margin-top:22px">Items</h3>
-        <div class="group" data-field="items">${itemRowsHtml(prices, values, owner)}</div>
+        <div class="group" data-field="items">${itemRowsHtml(prices, values, bills)}</div>
         <div class="fields">
           ${owner ? `<label class="deliv">Delivery fee (KSh)<input name="deliveryFee" data-field="deliveryFee" type="number" min="0" value="${o?.deliveryFee ?? 0}"></label>
           <label>Discount (KSh)<input name="discount" data-field="discount" type="number" min="0" value="${o?.discount ?? 0}"></label>` : ''}
@@ -313,7 +315,7 @@ async function orderFormView(number) {
         </div>
         ${!o ? `<h3 style="margin-top:22px">Clothes count <span class="small muted" style="font-weight:500">(optional, you can count later)</span></h3>
         <div id="pcount">${pieceInputsHtml(kinds)}</div>` : ''}
-        ${!o && owner ? `<h3 style="margin-top:22px">Payment now (optional)</h3>
+        ${!o && bills ? `<h3 style="margin-top:22px">Payment now (optional)</h3>
         <div class="fields">
           <label>Amount paid now (KSh)<input name="payAmount" data-field="payAmount" type="number" min="0" inputmode="numeric"></label>
           <label>Method<select name="payMethod"><option value="mpesa">M-Pesa</option><option value="cash">Cash</option></select></label>
@@ -365,7 +367,7 @@ async function orderFormView(number) {
   }
   if (f.payCode) mpesaBox(f.payCode, f.payAmount);
   const showDeliv = () => $$('.deliv', f).forEach((el) => { el.hidden = f.service.value !== 'delivery'; });
-  const upd = () => estimate(f, $('#lines'), $('#tot'), owner);
+  const upd = () => estimate(f, $('#lines'), $('#tot'), bills);
   f.addEventListener('input', upd); f.addEventListener('change', showDeliv); upd(); showDeliv();
   const pickupAt = wireTimePicker(f, 'pickupAt', o?.pickupAt, pub.business.hours);
   const deliverAt = wireTimePicker(f, 'deliverAt', o?.deliverAt, pub.business.hours);
@@ -377,7 +379,7 @@ async function orderFormView(number) {
       service: f.service.value, location: f.location.value,
       pickupAt: pickupAt(), deliverAt: deliverAt(), notes: f.notes.value, items: readItems(f),
       ...(owner ? { deliveryFee: f.deliveryFee.value, discount: f.discount.value } : {}),
-      ...(o || !owner ? {} : { payAmount: f.payAmount.value, payMethod: f.payMethod.value, payCode: f.payCode.value }),
+      ...(o ? {} : { payAmount: f.payAmount.value, payMethod: f.payMethod.value, payCode: f.payCode.value }),
       ...(o ? {} : { pieces: readPieceInputs($('#pcount')) }),
     };
     try {
@@ -397,13 +399,13 @@ async function pickupsView() {
     <tr><td>${o[field] ? esc(fmtLocal(o[field])) + late(o[field]) : 'No time set'}</td>
     <td><a href="#order/${encodeURIComponent(o.number)}"><b>${esc(o.customer.name)}</b></a><br><span class="small muted">${esc(o.number)} · ${esc(o.customer.phone)}</span></td>
     <td>${esc(o.location || '—')}</td>
-    <td>${field === 'pickupAt' || !owner ? pill(o) : o.balance ? `<span class="owe">${ksh(o.balance)}</span>` : '<span class="paid">Paid</span>'}</td></tr>`).join('')}</tbody></table>`
+    <td>${field === 'pickupAt' || !bills ? pill(o) : o.balance ? `<span class="owe">${ksh(o.balance)}</span>` : '<span class="paid">Paid</span>'}</td></tr>`).join('')}</tbody></table>`
     : emptyHtml('Nothing here.', 'truck');
   view.innerHTML = `${head('Pickups and deliveries', 'Where the team needs to go.')}
     <div class="tabs"><a href="#pickups" data-all="0" aria-current="${!pickupsAll}">Today and late</a><a href="#pickups" data-all="1" aria-current="${pickupsAll}">All upcoming</a></div>
     <div class="two" style="grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr))">
       <section><h2>To pick up (${d.collect.length})</h2>${table(d.collect, 'pickupAt', 'Status')}</section>
-      <section style="margin-top:0"><h2>To deliver (${d.deliver.length})</h2>${table(d.deliver, 'deliverAt', owner ? 'To collect' : 'Status')}</section></div>`;
+      <section style="margin-top:0"><h2>To deliver (${d.deliver.length})</h2>${table(d.deliver, 'deliverAt', bills ? 'To collect' : 'Status')}</section></div>`;
   $$('[data-all]', view).forEach((a) => a.addEventListener('click', (e) => { e.preventDefault(); pickupsAll = a.dataset.all === '1'; pickupsView(); }));
 }
 
@@ -428,7 +430,9 @@ async function moneyView() {
     <section><h2>Payments</h2>
       <div class="tabs"><a href="#money" data-s="today" aria-current="${moneyShow === 'today'}">Today</a><a href="#money" data-s="month" aria-current="${moneyShow === 'month'}">This month</a></div>
       ${d.payments.length ? `<div class="scroll"><table><thead><tr><th>Time</th><th>Order</th><th>Customer</th><th>Method</th><th>M-Pesa code</th><th class="num">Amount</th><th>Confirmed by</th></tr></thead><tbody>${d.payments.map((p) =>
-        `<tr><td>${esc(fmtTime(p.at))}</td><td>${esc(p.number)}</td><td>${esc(p.customer)}</td><td>${p.method === 'mpesa' ? 'M-Pesa' : 'Cash'}</td><td>${esc(p.code || '—')}</td><td class="num"><b>${ksh(p.amount)}</b></td><td>${esc(p.by || '—')}</td></tr>`).join('')}</tbody></table></div>` : emptyHtml('No payments recorded yet.', 'wallet')}
+        `<tr><td>${esc(fmtTime(p.at))}</td><td><a href="#order/${encodeURIComponent(p.number)}">${esc(p.number)}</a></td><td>${esc(p.customer)}</td><td>${p.method === 'mpesa' ? 'M-Pesa' : 'Cash'}</td><td>${esc(p.code || '—')}</td><td class="num"><b>${ksh(p.amount)}</b></td><td>${esc(p.by || '—')}</td></tr>`).join('')}</tbody></table></div>` : emptyHtml('No payments recorded yet.', 'wallet')}
+      ${d.byPerson.length ? `<h3 style="margin-top:18px">Confirmed by each person (${moneyShow === 'today' ? 'today' : 'this month'})</h3><div class="scroll"><table><thead><tr><th>Person</th><th class="num">Payments</th><th class="num">M-Pesa</th><th class="num">Cash</th><th class="num">Total</th></tr></thead><tbody>${d.byPerson.map((b) =>
+        `<tr><td><b>${esc(b.name)}</b></td><td class="num">${b.n}</td><td class="num">${ksh(b.mpesa)}</td><td class="num">${ksh(b.cash)}</td><td class="num"><b>${ksh(b.total)}</b></td></tr>`).join('')}</tbody></table></div>` : ''}
     </section>`;
   $$('[data-s]', view).forEach((a) => a.addEventListener('click', (e) => { e.preventDefault(); moneyShow = a.dataset.s; moneyView(); }));
 }
