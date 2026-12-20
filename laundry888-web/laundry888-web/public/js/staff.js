@@ -573,10 +573,17 @@ async function offersView(editId) {
   const { offers } = await api('/owner/offers');
   const o = editId ? offers.find((x) => String(x.id) === editId) : null;
   view.innerHTML = `${head('Offers', '"Members only" offers show only to logged-in customers, and only they can use the code.')}
-    ${offers.length ? `<div class="scroll"><table><thead><tr><th>Offer</th><th>Code</th><th>Discount</th><th>Dates</th><th>Who</th><th>Used</th><th></th></tr></thead><tbody>${offers.map((x) =>
-      `<tr><td><b>${esc(x.title)}</b>${x.live ? ' <span class="pill st-ready">Live</span>' : ''}</td><td>${esc(x.code || '—')}</td><td>${esc(x.summary)}</td>
-       <td>${esc(x.startsOn || '…')} to ${esc(x.endsOn || '…')}</td><td>${x.membersOnly ? 'Members' : 'Everyone'}</td><td>${x.used}</td>
-       <td><a class="btn sm" href="#offers/${x.id}">Edit</a></td></tr>`).join('')}</tbody></table></div>` : emptyHtml('No offers yet. Create one below.', 'sparkle')}
+    ${offers.length ? `<div class="card flush"><div class="scroll"><table class="stack"><thead><tr><th>Offer</th><th>Status</th><th>Code</th><th>Discount</th><th>Dates</th><th>Who</th><th>Used</th><th></th></tr></thead><tbody>${offers.map((x) => {
+      const today = new Date(Date.now() + 3 * 3600e3).toISOString().slice(0, 10);
+      const state = !x.active ? ['Switched off', 'st-completed'] : x.live ? ['Live', 'st-ready'] : x.endsOn && x.endsOn < today ? ['Ended', 'st-cancelled'] : ['Starts later', 'st-pending'];
+      return `<tr><td><b>${esc(x.title)}</b></td><td><span class="pill ${state[1]}">${state[0]}</span></td><td>${esc(x.code || '—')}</td><td>${esc(x.summary)}</td>
+       <td class="nowrap">${esc(x.startsOn || '…')} to ${esc(x.endsOn || '…')}</td><td>${x.membersOnly ? 'Members' : 'Everyone'}</td><td>${x.used}</td>
+       <td><div class="row-btns">
+         <button class="btn sm" data-toggle="${x.id}" data-on="${x.active ? 0 : 1}">${x.active ? 'Switch off' : 'Switch on'}</button>
+         <a class="btn sm" href="#offers/${x.id}">Edit</a>
+         <button class="btn sm danger" data-del="${x.id}" data-used="${x.used}">Delete</button></div></td></tr>`;
+    }).join('')}</tbody></table></div></div>
+    <p class="small muted" style="margin-top:10px">Switching off hides an offer and stops its code working; switch it back on any time. Deleting removes it for good. Orders that already used it keep their discount.</p>` : emptyHtml('No offers yet. Create one below.', 'sparkle')}
     <h2 style="margin-top:28px">${o ? 'Edit offer' : 'New offer'}</h2>
     <form id="off" class="card" style="max-width:760px" novalidate>
       <p class="msg form-msg" hidden></p>
@@ -594,6 +601,24 @@ async function offersView(editId) {
       </div>
       <p class="row-btns"><button class="btn pri">${o ? 'Save offer' : 'Create offer'}</button>${o ? '<a class="btn" href="#offers">Cancel</a>' : ''}</p>
     </form>`;
+  $$('[data-toggle]', view).forEach((b) => b.addEventListener('click', async () => {
+    try {
+      await api(`/owner/offers/${b.dataset.toggle}/active`, { method: 'PATCH', body: { active: b.dataset.on === '1' } });
+      toast(b.dataset.on === '1' ? 'Offer switched on.' : 'Offer switched off.'); offersView(editId);
+    } catch (err) { toast(err.message); }
+  }));
+  $$('[data-del]', view).forEach((b) => b.addEventListener('click', async () => {
+    if (b.dataset.armed !== '1') {
+      b.dataset.armed = '1';
+      b.textContent = Number(b.dataset.used) ? `Used ${b.dataset.used}×. Tap again to delete` : 'Tap again to delete';
+      return;
+    }
+    try {
+      await api('/owner/offers/' + b.dataset.del, { method: 'DELETE' });
+      toast('Offer deleted.');
+      if (editId === b.dataset.del) location.hash = 'offers'; else offersView(editId);
+    } catch (err) { toast(err.message); }
+  }));
   const f = $('#off');
   f.addEventListener('submit', async (e) => {
     e.preventDefault(); clearErrors(f);

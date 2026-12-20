@@ -670,6 +670,17 @@ export function createApp(db) {
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(...readOffer(req.body));
     res.status(201).json({ ok: true });
   });
+  owner.patch('/offers/:id/active', (req, res) => {
+    const r = db.prepare('UPDATE offers SET active = ? WHERE id = ?').run(req.body.active ? 1 : 0, Number(req.params.id));
+    if (!r.changes) return res.status(404).json({ error: 'Offer not found.' });
+    res.json({ ok: true });
+  });
+  // Deleting an offer keeps the discounts already given on past orders; those orders just lose the offer's name.
+  owner.delete('/offers/:id', (req, res) => {
+    const r = db.prepare('DELETE FROM offers WHERE id = ?').run(Number(req.params.id));
+    if (!r.changes) return res.status(404).json({ error: 'Offer not found.' });
+    res.json({ ok: true });
+  });
   owner.put('/offers/:id', (req, res) => {
     const id = Number(req.params.id);
     const r = db.prepare(`UPDATE offers SET title = ?, description = ?, code = ?, kind = ?, value = ?, min_total = ?,

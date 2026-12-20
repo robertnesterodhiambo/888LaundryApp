@@ -535,3 +535,28 @@ test('weigh later: employee enters weights, price and promo are worked out, no w
   const t = await g('/api/track', { method: 'POST', body: { number: n, phone: '0709111222' } });
   assert.equal(t.data.order.total, 855);
 });
+
+test('owner switches offers off and on, and deletes them', async () => {
+  const owner = await staffLogin('owner', 'Owner-pass-123');
+  await owner('/api/owner/offers', { method: 'POST', body: { title: 'Switch me', code: 'SWITCH5', kind: 'fixed', value: 5, membersOnly: false } });
+  const id = (await owner('/api/owner/offers')).data.offers.find((x) => x.code === 'SWITCH5').id;
+  const g = browser();
+  const codeWorks = async () => (await g('/api/book', { method: 'POST', body: { name: 'Sam', phone: '0710101010', location: 'Base', pickupDate: tomorrow(), pickupTime: '10:00', items: { [priceId('Basket')]: 1 }, offerCode: 'SWITCH5' } })).status === 201;
+  assert.equal(await codeWorks(), true);
+  assert.equal((await owner(`/api/owner/offers/${id}/active`, { method: 'PATCH', body: { active: false } })).status, 200);
+  assert.equal(await codeWorks(), false);
+  assert.ok(!(await browser()('/api/public')).data.offers.some((x) => x.code === 'SWITCH5'));
+  await owner(`/api/owner/offers/${id}/active`, { method: 'PATCH', body: { active: true } });
+  assert.equal(await codeWorks(), true);
+  // switching off from the edit form works too
+  const o = (await owner('/api/owner/offers')).data.offers.find((x) => x.id === id);
+  await owner(`/api/owner/offers/${id}`, { method: 'PUT', body: { ...o, active: false } });
+  assert.equal((await owner('/api/owner/offers')).data.offers.find((x) => x.id === id).active, false);
+  // delete: past orders keep their discount
+  const used = db.prepare('SELECT number, discount FROM orders WHERE offer_id = ?').all(id);
+  assert.ok(used.length >= 2);
+  assert.equal((await owner(`/api/owner/offers/${id}`, { method: 'DELETE' })).status, 200);
+  assert.equal((await owner('/api/owner/offers')).data.offers.some((x) => x.id === id), false);
+  assert.equal(db.prepare('SELECT discount FROM orders WHERE number = ?').get(used[0].number).discount, 5);
+  assert.equal((await (await staffLogin())(`/api/owner/offers/1`, { method: 'DELETE' })).status, 403); // employees cannot
+});
