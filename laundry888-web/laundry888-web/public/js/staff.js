@@ -148,6 +148,7 @@ async function orderView(number) {
         <label data-field="code" id="code-box" hidden style="margin:0"><input name="code" value="${esc(o.customer.code || '')}" maxlength="30" placeholder="e.g. MAMA-JOY" aria-label="Customer code" style="margin:0;min-height:38px;width:170px"></label>
         <button class="btn sm pri" id="code-save" hidden>Save</button>
       </form>
+      ${!o.pieces && !o.closed ? `<p class="msg" style="margin:6px 0 0;width:100%;background:var(--warn-soft)"><b>Not counted yet.</b> Count the clothes in <b>Clothes count</b> before spotting and washing. The order can't move past "In queue" until the count is saved.</p>` : ''}
       ${unpriced ? `<p class="msg" style="margin:6px 0 0;width:100%;background:var(--warn-soft)"><b>Not priced yet.</b> ${o.weighLater ? 'The customer asked us to weigh it. ' : ''}After pickup, weigh it and enter the kilos and items in <b>Weigh and price</b>. It can't go to washing until then.${o.offerTitle && owner ? ` Their promo "${esc(o.offerTitle)}" is applied automatically.` : ''}</p>` : ''}
       ${o.notes ? `<p class="msg" style="margin:6px 0 0;width:100%">Note: ${esc(o.notes)}</p>` : ''}
     </div>

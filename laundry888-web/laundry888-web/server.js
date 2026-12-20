@@ -463,7 +463,11 @@ export function createApp(db) {
     if (target === 'cancelled' && !isOwner(req)) throw new Bad('Only the owner can cancel an order.', 'status');
     // Laundry can't be washed, made ready or delivered until it has been weighed and priced.
     const flow = flowOf(o.service);
-    if (!o.lines.length && target !== 'cancelled' && flow.indexOf(target) > flow.indexOf(NEEDS_PRICE_AFTER))
+    const pastQueue = target !== 'cancelled' && flow.indexOf(target) > flow.indexOf(NEEDS_PRICE_AFTER);
+    // Clothes are counted before any work starts, so nothing can go missing unnoticed.
+    if (pastQueue && !o.pieces?.total)
+      throw new Bad('Count the clothes first: fill in the Clothes count and save it, then continue to spotting.', 'status');
+    if (pastQueue && !o.lines.length)
       throw new Bad('Weigh and price this order first: enter the kilos and items in "Weigh and price", then continue.', 'status');
     setStatus(db, o, target, req.user.id);
     const after = loadOrder(db, 'o.id = ?', o.id);

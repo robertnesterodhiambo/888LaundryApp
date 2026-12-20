@@ -111,6 +111,13 @@ test('employee moves an order through every step; history records who', async ()
   const s = await staffLogin();
   const steps = ['confirmed', 'picked_up', 'in_queue', 'spotting', 'washing', 'drying', 'ready', 'en_route', 'completed'];
   for (const want of steps) {
+    if (want === 'spotting') {
+      // can't go to spotting before the clothes are counted
+      const blocked = await s(`/api/staff/orders/${data.number}/status`, { method: 'POST', body: { action: 'next' } });
+      assert.equal(blocked.status, 400);
+      assert.match(blocked.data.error, /Count the clothes/);
+      await s(`/api/staff/orders/${data.number}/pieces`, { method: 'PUT', body: { pieces: { shirts: 5, trousers: 3 } } });
+    }
     const r = await s(`/api/staff/orders/${data.number}/status`, { method: 'POST', body: { action: 'next' } });
     if (want === 'completed') { assert.equal(r.data.order, null); assert.equal(r.data.finished, true); }
     else assert.equal(r.data.order.status, want);
@@ -504,7 +511,11 @@ test('weigh later: employee enters weights, price and promo are worked out, no w
   // can't wash, finish or deliver an unpriced order
   let r = await s(`/api/staff/orders/${n}/status`, { method: 'POST', body: { action: 'next' } });
   assert.equal(r.status, 400);
-  assert.match(r.data.error, /Weigh and price/);
+  assert.match(r.data.error, /Count the clothes/);   // counting comes first
+  await s(`/api/staff/orders/${n}/pieces`, { method: 'PUT', body: { pieces: { towels: 4 } } });
+  r = await s(`/api/staff/orders/${n}/status`, { method: 'POST', body: { action: 'next' } });
+  assert.equal(r.status, 400);
+  assert.match(r.data.error, /Weigh and price/);       // then pricing
   r = await owner(`/api/staff/orders/${n}/status`, { method: 'POST', body: { action: 'set', status: 'completed' } });
   assert.equal(r.status, 400);
   // employee enters the weights
