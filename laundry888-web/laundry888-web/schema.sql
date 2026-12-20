@@ -137,3 +137,12 @@ CREATE TABLE IF NOT EXISTS claims (
   customer_id INTEGER NOT NULL REFERENCES customers(id) ON DELETE CASCADE,
   expires_at  TEXT NOT NULL
 );
+
+-- Indexes: without these every order lookup reads whole tables, which gets very slow after a few months.
+CREATE INDEX IF NOT EXISTS order_lines_order   ON order_lines(order_id);
+CREATE INDEX IF NOT EXISTS payments_order      ON payments(order_id);
+CREATE INDEX IF NOT EXISTS payments_received   ON payments(received_at);
+CREATE INDEX IF NOT EXISTS status_events_order ON status_events(order_id);
+CREATE INDEX IF NOT EXISTS orders_created      ON orders(created_at);
+CREATE INDEX IF NOT EXISTS orders_updated      ON orders(updated_at);
+CREATE INDEX IF NOT EXISTS sessions_user       ON sessions(user_id);

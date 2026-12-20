@@ -10,8 +10,8 @@ let server, base, db;
 before(async () => {
   db = openDb(':memory:');
   seedPrices(db);
-  db.prepare("INSERT INTO users (username, password_hash, role, name) VALUES ('owner', ?, 'owner', 'Robert')").run(hashPassword('Owner-pass-123'));
-  db.prepare("INSERT INTO users (username, password_hash, role, name) VALUES ('jane', ?, 'staff', 'Jane')").run(hashPassword('Jane-pass-123'));
+  db.prepare("INSERT INTO users (username, password_hash, role, name) VALUES ('owner', ?, 'owner', 'Robert')").run(await hashPassword('Owner-pass-123'));
+  db.prepare("INSERT INTO users (username, password_hash, role, name) VALUES ('jane', ?, 'staff', 'Jane')").run(await hashPassword('Jane-pass-123'));
   server = createApp(db).listen(0);
   await new Promise((r) => server.once('listening', r));
   base = `http://127.0.0.1:${server.address().port}`;

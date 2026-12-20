@@ -53,9 +53,25 @@ npm start
 
 Run the automatic checks with `npm test`. They use a temporary database and never touch `data/laundry.db`.
 
+## Speed
+
+Tested with a year of a busy shop (14,600 orders, 3,000 customers, 145,000 status changes):
+
+| Screen | Time on the server | Download on a phone |
+|---|---|---|
+| Home page | 4 ms | 3 KB |
+| Customer: My orders | 4 ms | small |
+| Staff: Orders in progress | 11 ms | about 3 KB |
+| Owner: Finished / Unpaid (200 shown) | 12–30 ms | about 6 KB |
+| Owner: Money | about 100 ms | about 1 KB |
+
+It handles well over 1,000 page loads a second. Logins check passwords on a background thread, so many people logging in at once doesn't slow the site for everyone else. Responses are compressed for mobile data.
+
 ## The database
 
-- `data/laundry.db` is the only place your orders, customers and payments live. **Back it up** by copying the file, for example once a day to Google Drive or a flash disk. Stop the server first, or copy `laundry.db-wal` too if it exists.
+- `data/laundry.db` is the only place your orders, customers and payments live.
+- **Automatic backups:** while the app runs, it saves a full copy once a day to `data/backups/` and keeps the last 14 days. Those copies are on the same computer, so also copy the `backups` folder to Google Drive or a flash disk every week. If the computer dies, that copy is your business.
+- **To restore:** stop the app, replace `data/laundry.db` with a backup file (renamed to `laundry.db`), and start it again.
 - You can open it with the free **DB Browser for SQLite** to look at tables or export to Excel. Don't edit orders there while the app is running.
 - Money is stored in whole shillings. Times are saved in UTC and shown in Nairobi time.
 

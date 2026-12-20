@@ -1,13 +1,15 @@
 // 888 Laundry Mart web server: serves the pages in public/ and the JSON API they use.
 import express from 'express';
+import compression from 'compression';
 import { randomBytes } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openDb, seedPrices } from './lib/db.js';
+import { startBackups } from './lib/backup.js';
 import {
   BUSINESS, normalizePhone, validPhone, nairobiDate, nowIso, STATUSES, CLOSED,
   liveOffers, publicOffer, offerIsLive, discountFor, loadOrder, loadOrders, customerView, employeeView, CUSTOMER_CAN_CHANGE,
-  createOrder, updateOrder, setStatus, EXPENSE_CATEGORIES, PIECES, readPieces, savePieces, cleanCode, priceOrder, NEEDS_PRICE_AFTER, flowOf, slotProblem, HOURS, HOURS_TEXT, nairobiNowLocal,
+  createOrder, updateOrder, setStatus, EXPENSE_CATEGORIES, PIECES, readPieces, savePieces, cleanCode, listView, BALANCE_SQL, priceOrder, NEEDS_PRICE_AFTER, flowOf, slotProblem, HOURS, HOURS_TEXT, nairobiNowLocal,
 } from './lib/logic.js';
 import {
   hashPassword, checkPassword, passwordProblem, startSession, endSession, loadUser, isStaff,
@@ -60,6 +62,7 @@ export function createApp(db) {
   const app = express();
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
+  app.use(compression()); // smaller downloads on mobile data
   app.use(express.json({ limit: '100kb' }));
   app.use((req, res, next) => {
     res.set('X-Content-Type-Options', 'nosniff');
@@ -71,7 +74,8 @@ export function createApp(db) {
   app.use('/api', sameOriginOnly);
 
   // Pages for staff need a staff login; others are public files.
-  app.use(express.static(join(here, 'public'), { extensions: ['html'] }));
+  // Phones keep a copy of each file but ask if it changed (a tiny check), so updates show at once.
+  app.use(express.static(join(here, 'public'), { extensions: ['html'], setHeaders: (res) => res.setHeader('Cache-Control', 'no-cache') }));
 
   const api = express.Router();
   app.use('/api', api);
@@ -102,7 +106,7 @@ export function createApp(db) {
     });
   });
 
-  api.post('/signup', (req, res) => {
+  api.post('/signup', async (req, res) => {
     const name = text(req.body.name, 100);
     const phone = normalizePhone(req.body.phone);
     const location = text(req.body.location);
@@ -115,7 +119,7 @@ export function createApp(db) {
     if (pwErr) errors.password = pwErr;
     if (Object.keys(errors).length) return res.status(400).json({ errors });
     const userId = Number(db.prepare("INSERT INTO users (username, password_hash, role, name) VALUES (?, ?, 'customer', ?)")
-      .run(phone, hashPassword(password), name).lastInsertRowid);
+      .run(phone, await hashPassword(password), name).lastInsertRowid);
     // If this phone just booked as a guest (proved by the claim cookie on this device) and used the same
     // number, the account takes over those bookings. Otherwise it starts fresh: a phone number alone
     // isn't proof, so other people's walk-in orders are never attached; the owner can link them.
@@ -136,14 +140,14 @@ export function createApp(db) {
     res.status(201).json({ ok: true, role: 'customer', keptOrders: kept });
   });
 
-  api.post('/login', (req, res) => {
+  api.post('/login', async (req, res) => {
     const raw = text(req.body.username, 60);
     const phone = normalizePhone(raw);
     const username = /^[\d\s+-]+$/.test(raw) && validPhone(phone) ? phone : raw.toLowerCase();
     const key = 'login:' + username;
     if (tooManyTries(key)) return res.status(429).json({ error: 'Too many tries. Wait 15 minutes and try again.' });
     const u = db.prepare('SELECT * FROM users WHERE username = ? AND active = 1').get(username);
-    if (!u || !checkPassword(String(req.body.password ?? ''), u.password_hash)) {
+    if (!u || !await checkPassword(String(req.body.password ?? ''), u.password_hash)) {
       noteFail(key);
       return res.status(400).json({ error: 'Wrong phone number, username or password.' });
     }
@@ -271,13 +275,13 @@ export function createApp(db) {
     res.json({ order: customerView(loadOrder(db, 'o.id = ?', o.id)) });
   });
 
-  api.post('/my/password', requireCustomer, (req, res) => {
+  api.post('/my/password', requireCustomer, async (req, res) => {
     const u = db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id);
-    if (!checkPassword(String(req.body.current ?? ''), u.password_hash)) throw new Bad('Your current password is not right.', 'current');
+    if (!await checkPassword(String(req.body.current ?? ''), u.password_hash)) throw new Bad('Your current password is not right.', 'current');
     const pw = String(req.body.password ?? '');
     const problem = passwordProblem(pw, { username: u.username, name: u.name });
     if (problem) throw new Bad(problem, 'password');
-    db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hashPassword(pw), u.id);
+    db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(await hashPassword(pw), u.id);
     db.prepare('DELETE FROM sessions WHERE user_id = ?').run(u.id); // log out other phones
     startSession(db, res, u.id);
     res.json({ ok: true });
@@ -310,13 +314,13 @@ export function createApp(db) {
     if (f === 'pending') where.push(`o.status = 'pending'`);
     if (f === 'ready') where.push(`o.status = 'ready'`);
     if (f === 'done') where.push(`o.status IN ('completed','cancelled')`);
-    if (f === 'unpaid') where.push(`o.status <> 'cancelled'`);
-    let orders = loadOrders(db, where.join(' AND ') || '1=1', args, f === 'done' ? 'o.updated_at DESC' : 'o.created_at ASC');
-    if (f === 'unpaid') orders = orders.filter((o) => o.balance > 0);
-    if (f === 'done') orders = orders.slice(0, 100);
+    // Unpaid and finished are found by the database, so these lists stay fast after years of orders.
+    if (f === 'unpaid') where.push(`o.status <> 'cancelled' AND ${BALANCE_SQL} > 0`);
+    const orders = loadOrders(db, where.join(' AND ') || '1=1', args,
+      f === 'done' ? 'o.updated_at DESC' : 'o.created_at ASC', f === 'done' || f === 'unpaid' ? 200 : 500);
     const count = (w) => db.prepare(`SELECT COUNT(*) n FROM orders WHERE ${w}`).get().n;
     res.json({
-      orders: orders.map((o) => shown(req, o)),
+      orders: orders.map((o) => listView(shown(req, o))),
       counts: { active: count(`status NOT IN ('completed','cancelled')`), pending: count(`status = 'pending'`), ready: count(`status = 'ready'`) },
     });
   });
@@ -493,8 +497,8 @@ export function createApp(db) {
     const due = (field) => (all ? '' : ` AND (o.${field} IS NULL OR o.${field} <= '${endToday}')`);
     res.json({
       now: new Date(Date.now() + 3 * 3600e3).toISOString().slice(0, 16),
-      collect: loadOrders(db, `o.service = 'delivery' AND o.status IN ('pending','confirmed')` + due('pickup_at'), [], 'o.pickup_at IS NULL, o.pickup_at').map((o) => shown(req, o)),
-      deliver: loadOrders(db, `o.service = 'delivery' AND o.status IN ('ready','en_route')` + due('deliver_at'), [], 'o.deliver_at IS NULL, o.deliver_at').map((o) => shown(req, o)),
+      collect: loadOrders(db, `o.service = 'delivery' AND o.status IN ('pending','confirmed')` + due('pickup_at'), [], 'o.pickup_at IS NULL, o.pickup_at').map((o) => listView(shown(req, o))),
+      deliver: loadOrders(db, `o.service = 'delivery' AND o.status IN ('ready','en_route')` + due('deliver_at'), [], 'o.deliver_at IS NULL, o.deliver_at').map((o) => listView(shown(req, o))),
     });
   });
 
@@ -512,7 +516,7 @@ export function createApp(db) {
       const d = nairobiDate(Date.now() - i * 86400e3);
       days.push({ day: d, total: sum(`${local} = ?`, d) });
     }
-    const owing = loadOrders(db, `o.status <> 'cancelled'`).filter((o) => o.balance > 0).sort((a, b) => b.balance - a.balance);
+    const owing = loadOrders(db, `o.status <> 'cancelled' AND ${BALANCE_SQL} > 0`, [], `${BALANCE_SQL} DESC`, 300);
     const show = req.query.show === 'month' ? 'month' : 'today';
     const payments = db.prepare(`SELECT p.amount, p.method, p.code, p.received_at AS at, o.number, c.name AS customer, u.name AS by
       FROM payments p JOIN orders o ON o.id = p.order_id JOIN customers c ON c.id = o.customer_id LEFT JOIN users u ON u.id = p.recorded_by
@@ -527,7 +531,8 @@ export function createApp(db) {
       monthMpesa: sum(`substr(${local},1,7) = ? AND method = 'mpesa'`, month),
       monthCash: sum(`substr(${local},1,7) = ? AND method = 'cash'`, month),
       days, owing: owing.map((o) => ({ number: o.number, customer: o.customer.name, status: o.statusLabel, balance: o.balance })),
-      owingTotal: owing.reduce((a, o) => a + o.balance, 0), payments, show,
+      owingTotal: db.prepare(`SELECT COALESCE(SUM(b), 0) t FROM (SELECT ${BALANCE_SQL} AS b FROM orders o WHERE o.status <> 'cancelled') WHERE b > 0`).get().t,
+      payments, show,
     });
   });
 
@@ -575,11 +580,11 @@ export function createApp(db) {
   });
 
   // Forgotten password: the customer calls the shop, the owner gives them a temporary one.
-  owner.post('/customers/:id/password', (req, res) => {
+  owner.post('/customers/:id/password', async (req, res) => {
     const c = db.prepare('SELECT user_id FROM customers WHERE id = ?').get(Number(req.params.id));
     if (!c?.user_id) throw new Bad('This customer has no account, so there is no password to reset.', 'id');
     const pw = tempPassword();
-    db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hashPassword(pw), c.user_id);
+    db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(await hashPassword(pw), c.user_id);
     db.prepare('DELETE FROM sessions WHERE user_id = ?').run(c.user_id);
     clearFails('login:' + db.prepare('SELECT username FROM users WHERE id = ?').get(c.user_id).username);
     res.json({ password: pw });
@@ -693,7 +698,7 @@ export function createApp(db) {
     res.json({ staff: db.prepare(`SELECT id, username, name, role, active FROM users WHERE role IN ('staff','owner') ORDER BY role DESC, name`).all()
       .map((u) => ({ ...u, active: !!u.active })) });
   });
-  owner.post('/staff', (req, res) => {
+  owner.post('/staff', async (req, res) => {
     const username = text(req.body.username, 40).toLowerCase();
     const name = text(req.body.name, 100);
     if (!/^[a-z][a-z0-9._-]{2,39}$/.test(username)) throw new Bad('Use 3–40 letters or numbers, starting with a letter.', 'username');
@@ -702,10 +707,10 @@ export function createApp(db) {
     const pw = String(req.body.password ?? '');
     const pwErr = passwordProblem(pw, { username, name });
     if (pwErr) throw new Bad(pwErr, 'password');
-    db.prepare("INSERT INTO users (username, password_hash, role, name) VALUES (?, ?, 'staff', ?)").run(username, hashPassword(pw), name);
+    db.prepare("INSERT INTO users (username, password_hash, role, name) VALUES (?, ?, 'staff', ?)").run(username, await hashPassword(pw), name);
     res.status(201).json({ ok: true });
   });
-  owner.put('/staff/:id', (req, res) => {
+  owner.put('/staff/:id', async (req, res) => {
     const u = db.prepare("SELECT * FROM users WHERE id = ? AND role = 'staff'").get(Number(req.params.id));
     if (!u) return res.status(404).json({ error: 'Employee not found.' });
     if (typeof req.body.active === 'boolean') {
@@ -715,7 +720,7 @@ export function createApp(db) {
     if (req.body.password) {
       const pwErr = passwordProblem(String(req.body.password), { username: u.username, name: u.name });
       if (pwErr) throw new Bad(pwErr, 'password');
-      db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hashPassword(String(req.body.password)), u.id);
+      db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(await hashPassword(String(req.body.password)), u.id);
       db.prepare('DELETE FROM sessions WHERE user_id = ?').run(u.id);
     }
     res.json({ ok: true });
@@ -727,6 +732,8 @@ export function createApp(db) {
   app.use((err, req, res, _next) => {
     if (err instanceof Bad || err.bad) return res.status(400).json({ error: err.message, field: err.field });
     if (err.type === 'entity.parse.failed') return res.status(400).json({ error: 'Bad request.' });
+    // Two people saving the same phone or username at the same instant.
+    if (/UNIQUE constraint failed/.test(err.message)) return res.status(400).json({ error: 'That is already taken. Please check and try again.' });
     console.error(err);
     res.status(500).json({ error: 'Something went wrong. Please try again.' });
   });
@@ -736,8 +743,10 @@ export function createApp(db) {
 
 // Start the server when run directly (npm start).
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
-  const db = openDb();
+  const dbFile = process.env.DB_FILE || join(here, 'data', 'laundry.db');
+  const db = openDb(dbFile);
   seedPrices(db);
+  startBackups(db, dbFile);
   const hasOwner = db.prepare("SELECT 1 FROM users WHERE role = 'owner'").get();
   const port = Number(process.env.PORT) || 3000;
   createApp(db).listen(port, () => {

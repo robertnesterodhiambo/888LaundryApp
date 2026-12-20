@@ -32,5 +32,5 @@ for (;;) {
   console.log('  ' + problem);
 }
 rl.close();
-db.prepare("INSERT INTO users (username, password_hash, role, name) VALUES (?, ?, 'owner', ?)").run(username, hashPassword(password), name);
+db.prepare("INSERT INTO users (username, password_hash, role, name) VALUES (?, ?, 'owner', ?)").run(username, await hashPassword(password), name);
 console.log(`\nDone. Start the app with: npm start\nThen log in at http://localhost:3000/login as "${username}".`);

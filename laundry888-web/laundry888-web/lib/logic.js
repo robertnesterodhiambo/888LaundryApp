@@ -79,28 +79,41 @@ export function lineAmount(l) {
   return Math.round(l.price * l.qty);
 }
 
+const ORDER_SELECT = `SELECT o.*, c.name AS customer_name, c.phone AS customer_phone, c.code AS customer_code, c.location AS customer_location,
+      c.user_id AS customer_user_id, f.title AS offer_title
+    FROM orders o JOIN customers c ON c.id = o.customer_id LEFT JOIN offers f ON f.id = o.offer_id`;
+
 /** Load an order with its lines, payments and history, and add totals and the step timeline. */
 export function loadOrder(db, where, ...args) {
-  const o = db.prepare(`SELECT o.*, c.name AS customer_name, c.phone AS customer_phone, c.code AS customer_code, c.location AS customer_location,
-      c.user_id AS customer_user_id, f.title AS offer_title
-    FROM orders o JOIN customers c ON c.id = o.customer_id LEFT JOIN offers f ON f.id = o.offer_id
-    WHERE ${where}`).get(...args);
-  if (!o) return null;
-  return decorate(db, o);
+  const o = db.prepare(`${ORDER_SELECT} WHERE ${where}`).get(...args);
+  return o ? decorateAll(db, [o])[0] : null;
 }
-export function loadOrders(db, where = '1=1', args = [], order = 'o.created_at ASC') {
-  return db.prepare(`SELECT o.*, c.name AS customer_name, c.phone AS customer_phone, c.code AS customer_code, c.location AS customer_location,
-      c.user_id AS customer_user_id, f.title AS offer_title
-    FROM orders o JOIN customers c ON c.id = o.customer_id LEFT JOIN offers f ON f.id = o.offer_id
-    WHERE ${where} ORDER BY ${order}`).all(...args).map((o) => decorate(db, o));
+/** Load many orders. limit keeps big lists (finished orders) short. */
+export function loadOrders(db, where = '1=1', args = [], order = 'o.created_at ASC', limit = 0) {
+  const rows = db.prepare(`${ORDER_SELECT} WHERE ${where} ORDER BY ${order}${limit ? ' LIMIT ' + Number(limit) : ''}`).all(...args);
+  return decorateAll(db, rows);
 }
 
-function decorate(db, o) {
-  const lines = db.prepare('SELECT * FROM order_lines WHERE order_id = ? ORDER BY id').all(o.id);
-  const payments = db.prepare(`SELECT p.*, u.name AS by_name FROM payments p LEFT JOIN users u ON u.id = p.recorded_by
-    WHERE order_id = ? ORDER BY received_at`).all(o.id);
-  const events = db.prepare(`SELECT e.*, u.name AS by_name, u.role AS by_role FROM status_events e
-    LEFT JOIN users u ON u.id = e.by_user WHERE order_id = ? ORDER BY e.id`).all(o.id);
+/** Fetch the details of many orders with one query per kind of detail, not four queries per order. */
+function decorateAll(db, rows) {
+  if (!rows.length) return [];
+  const byOrder = (list) => { const m = new Map(); for (const r of list) { if (!m.has(r.order_id)) m.set(r.order_id, []); m.get(r.order_id).push(r); } return m; };
+  const lines = new Map(), payments = new Map(), events = new Map(), pieces = new Map();
+  for (let i = 0; i < rows.length; i += 500) {
+    const ids = rows.slice(i, i + 500).map((o) => o.id);
+    const q = ids.map(() => '?').join(',');
+    for (const [k, v] of byOrder(db.prepare(`SELECT * FROM order_lines WHERE order_id IN (${q}) ORDER BY id`).all(...ids))) lines.set(k, v);
+    for (const [k, v] of byOrder(db.prepare(`SELECT p.*, u.name AS by_name FROM payments p LEFT JOIN users u ON u.id = p.recorded_by
+      WHERE p.order_id IN (${q}) ORDER BY p.received_at`).all(...ids))) payments.set(k, v);
+    for (const [k, v] of byOrder(db.prepare(`SELECT e.*, u.name AS by_name, u.role AS by_role FROM status_events e
+      LEFT JOIN users u ON u.id = e.by_user WHERE e.order_id IN (${q}) ORDER BY e.id`).all(...ids))) events.set(k, v);
+    for (const r of db.prepare(`SELECT p.order_id, p.counts, p.counted_at, u.name AS by FROM piece_counts p
+      LEFT JOIN users u ON u.id = p.counted_by WHERE p.order_id IN (${q})`).all(...ids)) pieces.set(r.order_id, piecesFrom(r));
+  }
+  return rows.map((o) => decorate(o, lines.get(o.id) || [], payments.get(o.id) || [], events.get(o.id) || [], pieces.get(o.id) || null));
+}
+
+function decorate(o, lines, payments, events, pieces) {
   const subtotal = lines.reduce((a, l) => a + lineAmount(l), 0);
   const total = Math.max(0, subtotal + o.delivery_fee - o.discount);
   const paid = payments.reduce((a, p) => a + p.amount, 0);
@@ -124,7 +137,7 @@ function decorate(db, o) {
     next: nextStatus(o), nextLabel: nextStatus(o) ? labelFor(o.service, nextStatus(o)) : null,
     previous: previousStatus(o), closed: CLOSED.includes(o.status),
     subtotal, total, paid, balance: Math.max(0, total - paid),
-    pieces: loadPieces(db, o.id),
+    pieces,
   };
 }
 
@@ -145,10 +158,7 @@ export const PIECES = [
 ];
 const PIECE_KEYS = PIECES.map(([k]) => k);
 
-function loadPieces(db, orderId) {
-  const r = db.prepare(`SELECT p.counts, p.counted_at, u.name AS by FROM piece_counts p
-    LEFT JOIN users u ON u.id = p.counted_by WHERE p.order_id = ?`).get(orderId);
-  if (!r) return null;
+function piecesFrom(r) {
   let counts = {};
   try { counts = JSON.parse(r.counts); } catch { /* keep empty */ }
   const list = PIECES.filter(([k]) => counts[k] > 0).map(([key, label]) => ({ key, label, qty: counts[key] }));
@@ -334,3 +344,13 @@ export function slotProblem(local, now = nairobiNowLocal(), what = 'pickup') {
   }
   return '';
 }
+
+/** A lighter order for lists: no history or payment rows, which lists don't show. */
+export function listView(o) {
+  const { history, payments, steps, ...rest } = o;
+  return rest;
+}
+
+/** SQL that works out an order's balance, so unpaid orders can be found without loading every order. */
+export const BALANCE_SQL = `(MAX(0, COALESCE((SELECT SUM(CAST(ROUND(l.price * l.qty) AS INTEGER)) FROM order_lines l WHERE l.order_id = o.id), 0)
+  + o.delivery_fee - o.discount) - COALESCE((SELECT SUM(p.amount) FROM payments p WHERE p.order_id = o.id), 0))`;

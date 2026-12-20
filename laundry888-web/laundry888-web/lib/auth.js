@@ -1,21 +1,24 @@
 // Passwords (scrypt), login sessions (cookie + database) and access checks.
-import { scryptSync, randomBytes, timingSafeEqual, createHash } from 'node:crypto';
+import { scrypt, randomBytes, timingSafeEqual, createHash } from 'node:crypto';
 export const hashToken = (t) => createHash('sha256').update(t).digest('hex');
 
 const COOKIE = 'sid';
 const SESSION_DAYS = 30;
 
-export function hashPassword(pw) {
+// Password hashing runs on a background thread (async scrypt), so one login never freezes the server.
+const scryptAsync = (pw, salt, len) => new Promise((ok, fail) => scrypt(pw, salt, len, (e, key) => (e ? fail(e) : ok(key))));
+
+export async function hashPassword(pw) {
   const salt = randomBytes(16);
-  const hash = scryptSync(pw, salt, 64);
+  const hash = await scryptAsync(pw, salt, 64);
   return `scrypt$${salt.toString('hex')}$${hash.toString('hex')}`;
 }
 
-export function checkPassword(pw, stored) {
+export async function checkPassword(pw, stored) {
   const [kind, saltHex, hashHex] = String(stored).split('$');
   if (kind !== 'scrypt' || !saltHex || !hashHex) return false;
   const want = Buffer.from(hashHex, 'hex');
-  const got = scryptSync(pw, Buffer.from(saltHex, 'hex'), want.length);
+  const got = await scryptAsync(pw, Buffer.from(saltHex, 'hex'), want.length);
   return timingSafeEqual(want, got);
 }
 
