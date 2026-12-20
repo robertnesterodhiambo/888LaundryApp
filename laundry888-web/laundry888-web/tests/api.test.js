@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { openDb, seedPrices } from '../lib/db.js';
 import { hashPassword } from '../lib/auth.js';
 import { createApp } from '../server.js';
-import { nairobiDate } from '../lib/logic.js';
+import { nairobiDate, slotProblem } from '../lib/logic.js';
 
 let server, base, db;
 before(async () => {
@@ -35,6 +35,7 @@ function browser() {
 }
 const priceId = (name) => db.prepare('SELECT id FROM prices WHERE name = ?').get(name).id;
 const today = () => nairobiDate();
+const tomorrow = () => nairobiDate(Date.now() + 86400e3); // 10:00 tomorrow is always open (Sundays too)
 
 async function customer(phone = '0712345678', name = 'Amina') {
   const b = browser();
@@ -48,7 +49,7 @@ async function staffLogin(username = 'jane', password = 'Jane-pass-123') {
   return b;
 }
 const book = (b, extra = {}) => b('/api/my/orders', { method: 'POST', body: {
-  location: 'Zimmerman, Block C', pickupDate: today(), pickupTime: '10:00',
+  location: 'Zimmerman, Block C', pickupDate: tomorrow(), pickupTime: '10:00',
   items: { [priceId('Basket')]: 1, [priceId('Wash, fold and iron')]: 2.5 }, ...extra } });
 
 test('pages and public data load', async () => {
@@ -256,7 +257,7 @@ test('anyone can book without an account; members-only codes need an account', a
   const owner = await staffLogin('owner', 'Owner-pass-123');
   await owner('/api/owner/offers', { method: 'POST', body: { title: 'Everyone 50 off', code: 'ALL50', kind: 'fixed', value: 50, membersOnly: false } });
   const g = browser();
-  const body = { name: 'Ivy', phone: '0712 000 333', location: 'Zimmerman', pickupDate: today(), items: { [priceId('Basket')]: 1 } };
+  const body = { name: 'Ivy', phone: '0712 000 333', location: 'Zimmerman', pickupDate: tomorrow(), pickupTime: '11:30', items: { [priceId('Basket')]: 1 } };
   let r = await g('/api/book', { method: 'POST', body: { ...body, offerCode: 'XMAS10' } });
   assert.equal(r.data.field, 'offerCode');
   r = await g('/api/book', { method: 'POST', body: { ...body, offerCode: 'all50' } });
@@ -360,4 +361,48 @@ test('payments record which logged-in account confirmed them', async () => {
   assert.equal(o.payments[0].by, 'Robert'); // from the login, not from anything typed
   const m = (await owner('/api/owner/money')).data;
   assert.equal(m.payments.find((p) => p.number === data.number).by, 'Robert');
+});
+
+test('pickup times: working hours, no past dates, after closing means tomorrow', () => {
+  // 2026-12-19 is a Saturday, 2026-12-20 a Sunday, 2026-12-21 a Monday.
+  const sat10 = '2026-12-19T10:00';
+  assert.equal(slotProblem('2026-12-19T12:00', sat10), '');
+  assert.equal(slotProblem('2026-12-19T20:30', sat10), '');                 // last slot of the day
+  assert.match(slotProblem('2026-12-19T20:31', sat10), /8:00 am to 8:30 pm/);
+  assert.match(slotProblem('2026-12-19T07:30', sat10), /8:00 am to 8:30 pm/);
+  assert.match(slotProblem('2026-12-19T09:00', sat10), /time has passed/);
+  assert.match(slotProblem('2026-12-18T12:00', sat10), /date has passed/);
+  assert.equal(slotProblem('2026-12-20T14:00', sat10), '');                 // Sunday until 2 pm
+  assert.match(slotProblem('2026-12-20T15:00', sat10), /Sundays from 8:00 am to 2:00 pm/);
+  const sat2045 = '2026-12-19T20:45';                                       // after closing
+  assert.match(slotProblem('2026-12-19T20:30', sat2045), /closed for today/);
+  assert.equal(slotProblem('2026-12-20T08:00', sat2045), '');               // next day is fine
+  assert.match(slotProblem('2026-12-20T09:00', '2026-12-20T14:30'), /closed for today/);
+  assert.equal(slotProblem('2026-12-21T08:00', '2026-12-20T14:30'), '');
+  assert.match(slotProblem('', sat10), /Choose a pickup/);
+});
+
+test('bookings and staff orders refuse times outside working hours', async () => {
+  const c = await customer('0704111222', 'Mo');
+  let r = await book(c, { pickupTime: '21:00' });
+  assert.equal(r.status, 400);
+  assert.equal(r.data.field, 'pickupTime');
+  r = await book(c, { pickupDate: '2020-01-01' });
+  assert.equal(r.data.field, 'pickupDate');
+  r = await book(c, { pickupTime: '' });
+  assert.equal(r.data.field, 'pickupTime');
+  const owner = await staffLogin('owner', 'Owner-pass-123');
+  const base = { name: 'Hours Test', phone: '0704999000', service: 'delivery', location: 'Base', items: { [priceId('Basket')]: 1 } };
+  r = await owner('/api/staff/orders', { method: 'POST', body: { ...base, pickupAt: tomorrow() + 'T22:00' } });
+  assert.equal(r.data.field, 'pickupAt');
+  r = await owner('/api/staff/orders', { method: 'POST', body: { ...base, pickupAt: tomorrow() + 'T10:00', deliverAt: tomorrow() + 'T09:00' } });
+  assert.equal(r.data.field, 'deliverAt');
+  r = await owner('/api/staff/orders', { method: 'POST', body: { ...base, pickupAt: tomorrow() + 'T10:00', deliverAt: tomorrow() + 'T13:30' } });
+  assert.equal(r.status, 201);
+  // Editing an order with an old pickup time still works, as long as the time isn't changed.
+  db.prepare("UPDATE orders SET pickup_at = '2020-01-01T10:00' WHERE number = ?").run(r.data.number);
+  const e = await owner(`/api/staff/orders/${r.data.number}`, { method: 'PUT', body: { ...base, pickupAt: '2020-01-01T10:00', deliverAt: tomorrow() + 'T13:30', notes: 'edited' } });
+  assert.equal(e.status, 200);
+  const pub = (await browser()('/api/public')).data;
+  assert.deepEqual(pub.business.hours[0], ['08:00', '14:00']);
 });

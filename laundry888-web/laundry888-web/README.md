@@ -9,6 +9,7 @@ A web app for the laundry. Customers log in to book pickups and follow their ord
 ## What it does
 
 **Customers**
+- **Pickup times follow your working hours:** Monday to Saturday 8:00 am to 8:30 pm, Sunday 8:00 am to 2:00 pm. Customers pick a time from a list of open half-hour slots. Past dates and times can't be chosen, and after closing time the earliest pickup is the next day. Staff pickup and delivery times are checked the same way. To change the hours, edit `HOURS` in `lib/logic.js`.
 - **Book without an account:** name, phone, location, day and time, and items. They get an order number to follow the order on the **Track** page. The booking form reminds them that without an account they miss member offers.
 - **Free account (phone number + password):** book faster, see every order step by step (Pending → Confirmed → Picked up → In queue → Spotting → Washing → Drying → Ready → En route → Delivered), and use member-only offers.
 

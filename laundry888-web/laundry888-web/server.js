@@ -6,7 +6,7 @@ import { openDb, seedPrices } from './lib/db.js';
 import {
   BUSINESS, normalizePhone, validPhone, nairobiDate, nowIso, STATUSES, CLOSED,
   liveOffers, publicOffer, offerIsLive, discountFor, loadOrder, loadOrders, customerView, employeeView,
-  createOrder, updateOrder, setStatus, EXPENSE_CATEGORIES, PIECES, readPieces, savePieces, cleanCode,
+  createOrder, updateOrder, setStatus, EXPENSE_CATEGORIES, PIECES, readPieces, savePieces, cleanCode, slotProblem, HOURS, HOURS_TEXT, nairobiNowLocal,
 } from './lib/logic.js';
 import {
   hashPassword, checkPassword, passwordProblem, startSession, endSession, loadUser, isStaff,
@@ -82,7 +82,8 @@ export function createApp(db) {
     const member = !!req.user?.customer_id;
     const offers = liveOffers(db);
     res.json({
-      business: BUSINESS,
+      business: { ...BUSINESS, hours: HOURS, hoursText: HOURS_TEXT },
+      now: nairobiNowLocal(),
       prices: activePrices().map(priceDto),
       offers: offers.filter((o) => member || !o.members_only).map(publicOffer),
       memberOffers: member ? 0 : offers.filter((o) => o.members_only).length,
@@ -167,9 +168,10 @@ export function createApp(db) {
     if (!location) throw new Bad('Add the pickup location.', 'location');
     const day = dateOnly(b.pickupDate, 'pickupDate');
     if (!day) throw new Bad('Choose a pickup date.', 'pickupDate');
-    if (day < nairobiDate()) throw new Bad('Choose today or a later date.', 'pickupDate');
     const time = text(b.pickupTime, 5);
-    if (time && !/^\d{2}:\d{2}$/.test(time)) throw new Bad('Enter a valid time.', 'pickupTime');
+    if (!/^\d{2}:\d{2}$/.test(time)) throw new Bad('Choose a pickup time.', 'pickupTime');
+    const problem = slotProblem(`${day}T${time}`);
+    if (problem) throw new Bad(problem, /date/.test(problem) && !/time\./.test(problem) ? 'pickupDate' : 'pickupTime');
     const qs = quantities(b.items, activePrices());
     let offer = null, discount = 0;
     const code = text(b.offerCode, 30).toUpperCase();
@@ -181,7 +183,7 @@ export function createApp(db) {
       if (sub < offer.min_total) throw new Bad(`This offer needs an order of at least KSh ${offer.min_total.toLocaleString('en-KE')}.`, 'offerCode');
       discount = discountFor(offer, sub);
     }
-    return { location, pickupAt: `${day}T${time || '09:00'}`, quantities: qs, offerId: offer?.id ?? null, discount, notes: text(b.notes, 1000) };
+    return { location, pickupAt: `${day}T${time}`, quantities: qs, offerId: offer?.id ?? null, discount, notes: text(b.notes, 1000) };
   }
 
   api.post('/my/orders', requireCustomer, (req, res) => {
@@ -255,6 +257,16 @@ export function createApp(db) {
     res.json({ order: shown(req, o), statuses });
   });
 
+  /** Staff pickup/delivery times must be in working hours and not in the past (unless unchanged). */
+  function checkTimes(d, before = {}) {
+    for (const [field, what] of [['pickupAt', 'pickup'], ['deliverAt', 'delivery']]) {
+      if (d.service !== 'delivery' || !d[field] || d[field] === before[field]) continue;
+      const problem = slotProblem(d[field], nairobiNowLocal(), what);
+      if (problem) throw new Bad(problem, field);
+    }
+    if (d.service === 'delivery' && d.pickupAt && d.deliverAt && d.deliverAt <= d.pickupAt) throw new Bad('Delivery must be after pickup.', 'deliverAt');
+  }
+
   function readStaffOrder(b, priceRows) {
     const name = text(b.name, 100);
     const phone = normalizePhone(b.phone);
@@ -301,6 +313,7 @@ export function createApp(db) {
       d.deliveryFee = 0;
       d.discount = 0;
     }
+    checkTimes(d);
     const pieces = readPieces(req.body.pieces);
     const number = createOrder(db, { customerId: c.id, ...d, userId: req.user.id, source: 'staff', payment });
     if (pieces) savePieces(db, db.prepare('SELECT id FROM orders WHERE number = ?').get(number).id, pieces, req.user.id);
@@ -313,6 +326,7 @@ export function createApp(db) {
     const usedIds = o.lines.map((l) => l.priceId).filter((x) => x != null);
     const rows = db.prepare(`SELECT * FROM prices WHERE active = 1 OR id IN (${usedIds.map(() => '?').join(',') || 'NULL'}) ORDER BY sort_order, name`).all(...usedIds);
     const d = readStaffOrder({ ...req.body, phone: o.customer.phone }, rows);
+    checkTimes(d, { pickupAt: o.pickupAt, deliverAt: o.deliverAt });
     if (isOwner(req)) db.prepare('UPDATE customers SET name = ? WHERE id = ?').run(d.name, o.customer.id);
     else { d.deliveryFee = o.deliveryFee; d.discount = o.discount; } // employees can't change money
     updateOrder(db, o, d);

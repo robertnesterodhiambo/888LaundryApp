@@ -224,3 +224,31 @@ export function piecesChipsHtml(pieces) {
   if (!pieces?.list?.length) return '';
   return `<div class="chips">${pieces.list.map((p) => `<span class="chip">${esc(p.qty)} ${esc(p.label)}</span>`).join('')}</div>`;
 }
+
+// ---------- working hours ----------
+const addDays = (day, n) => new Date(Date.parse(day + 'T12:00:00Z') + n * 86400e3).toISOString().slice(0, 10);
+/** Open pickup times on a day, every 30 minutes, leaving out times that have passed today. */
+export function slotsFor(day, hours, now) {
+  const range = hours[new Date(day + 'T12:00:00Z').getUTCDay()];
+  if (!range) return [];
+  const [open, close] = range;
+  const [today, nowTime] = now.split('T');
+  if (day < today) return [];
+  const out = [];
+  for (let m = toMin(open); m <= toMin(close); m += 30) {
+    const t = String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0');
+    if (day > today || t > nowTime) out.push(t);
+  }
+  return out;
+}
+const toMin = (t) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3));
+/** The first day (today or later) that still has a free pickup time. */
+export function firstOpenDay(hours, now) {
+  let day = now.slice(0, 10);
+  for (let i = 0; i < 8; i++, day = addDays(day, 1)) if (slotsFor(day, hours, now).length) return day;
+  return day;
+}
+export const timeLabel = (t) => {
+  const h = Number(t.slice(0, 2)), m = t.slice(3);
+  return `${h % 12 || 12}:${m} ${h < 12 ? 'am' : 'pm'}`;
+};

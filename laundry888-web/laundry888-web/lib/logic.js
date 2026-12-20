@@ -263,3 +263,34 @@ export function cleanCode(raw) {
   }
   return c;
 }
+
+// ---------- working hours (pickups and deliveries) ----------
+// Day 0 = Sunday. Times are the shop's local time (Nairobi).
+export const HOURS = {
+  0: ['08:00', '14:00'],
+  1: ['08:00', '20:30'], 2: ['08:00', '20:30'], 3: ['08:00', '20:30'],
+  4: ['08:00', '20:30'], 5: ['08:00', '20:30'], 6: ['08:00', '20:30'],
+};
+export const HOURS_TEXT = 'Monday to Saturday 8:00 am to 8:30 pm, Sunday 8:00 am to 2:00 pm';
+const weekday = (day) => new Date(day + 'T12:00:00Z').getUTCDay();
+
+/**
+ * Checks a pickup or delivery time like '2026-12-20T10:00'.
+ * Returns '' if it's fine, or a message saying what's wrong.
+ * now = the shop's local time now, 'YYYY-MM-DDTHH:MM'.
+ */
+export function slotProblem(local, now = nairobiNowLocal(), what = 'pickup') {
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(local || '') || isNaN(Date.parse(local))) return `Choose a ${what} date and time.`;
+  const [day, time] = local.split('T');
+  const [today, nowTime] = now.split('T');
+  if (day < today) return `That date has passed. Choose today or a later date.`;
+  const [open, close] = HOURS[weekday(day)];
+  if (time < open || time > close) {
+    return `We do ${what}s ${weekday(day) === 0 ? 'on Sundays from 8:00 am to 2:00 pm' : 'from 8:00 am to 8:30 pm'}. Choose a time in those hours.`;
+  }
+  if (day === today) {
+    if (nowTime > close) return `We're closed for today. Choose tomorrow or a later date.`;
+    if (time <= nowTime) return `That time has passed. Choose a later time.`;
+  }
+  return '';
+}

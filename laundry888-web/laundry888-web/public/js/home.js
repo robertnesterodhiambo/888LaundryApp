@@ -1,4 +1,4 @@
-import { $, api, esc, ksh, session, showErrors, clearErrors, estimate, itemRowsHtml, readItems, todayNairobi } from './common.js';
+import { $, api, esc, ksh, session, showErrors, clearErrors, estimate, itemRowsHtml, readItems, slotsFor, firstOpenDay, timeLabel } from './common.js';
 
 const offerCard = (o) => `<div class="offer"><b>${esc(o.title)}</b><div>${esc(o.summary)}</div>
   ${o.description ? `<p class="small">${esc(o.description)}</p>` : ''}
@@ -27,8 +27,26 @@ else {
     $('#who').textContent = `${me.customer.name} (${me.customer.phone})`;
     form.location.value = me.customer.location || '';
   }
-  form.pickupDate.value = todayNairobi();
-  form.pickupDate.min = todayNairobi();
+  // Only open days and times can be chosen. After closing time, the first choice is tomorrow.
+  const hours = pub.business.hours;
+  const nowLocal = () => new Date(Date.now() + 3 * 3600e3).toISOString().slice(0, 16);
+  form.pickupDate.value = firstOpenDay(hours, nowLocal());
+  $('#hours-note').textContent = `Pickup hours: ${pub.business.hoursText}.`;
+  const fillTimes = () => {
+    // Recheck against the clock each time: a page left open must not offer times that have passed.
+    form.pickupDate.min = firstOpenDay(hours, nowLocal());
+    if (form.pickupDate.value && form.pickupDate.value < form.pickupDate.min) form.pickupDate.value = form.pickupDate.min;
+    const day = form.pickupDate.value;
+    const slots = day && day >= form.pickupDate.min ? slotsFor(day, hours, nowLocal()) : [];
+    const keep = form.pickupTime.value;
+    form.pickupTime.innerHTML = slots.length
+      ? '<option value="">Choose a time</option>' + slots.map((t) => `<option value="${t}"${t === keep ? ' selected' : ''}>${timeLabel(t)}</option>`).join('')
+      : `<option value="">${day && day < form.pickupDate.min ? 'Choose a later date' : 'No times left on this day'}</option>`;
+  };
+  form.pickupDate.addEventListener('change', fillTimes);
+  form.pickupTime.addEventListener('focus', fillTimes);
+  fillTimes();
+  setInterval(fillTimes, 60_000);
   $('#items').innerHTML = itemRowsHtml(pub.prices);
   const upd = () => estimate(form, $('#lines'), $('#tot'));
   form.addEventListener('input', upd);
