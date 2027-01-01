@@ -280,6 +280,7 @@ async function orderFormView(number) {
     }
   }
   const svc = o?.service || 'delivery';
+  const locked = !owner && !!o?.billLocked; // once priced, only the owner changes the bill
   view.innerHTML = `
     ${head(o ? 'Edit order ' + esc(o.number) : 'New order', o ? esc(o.customer.name) : 'For walk-ins and phone bookings.', '',
       o ? `<a class="crumb" href="#order/${encodeURIComponent(o.number)}">${icon('back')} Back to order</a>` : '')}
@@ -307,6 +308,7 @@ async function orderFormView(number) {
           <p class="small muted full deliv" style="margin:0">Working hours: ${esc(pub.business.hoursText)}. Only open times after now can be chosen.</p>
         </div>
         <h3 style="margin-top:22px">Items</h3>
+        ${locked ? '<p class="small muted">This order is already priced. Ask the owner if the bill needs to change.</p>' : ''}
         <div class="group" data-field="items">${itemRowsHtml(prices, values, bills)}</div>
         <div class="fields">
           ${owner ? `<label class="deliv">Delivery fee (KSh)<input name="deliveryFee" data-field="deliveryFee" type="number" min="0" value="${o?.deliveryFee ?? 0}"></label>
@@ -331,6 +333,7 @@ async function orderFormView(number) {
       </aside>
     </form>`;
   const f = $('#of');
+  if (locked) $$('input.qty', f).forEach((i) => { i.readOnly = true; });
   let picked = null;
   if (!o) {
     const find = $('#find'), results = $('#results'), pick = $('#picked');

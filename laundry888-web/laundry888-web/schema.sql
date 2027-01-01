@@ -73,6 +73,7 @@ CREATE TABLE IF NOT EXISTS orders (
   notes        TEXT    NOT NULL DEFAULT '',
   source       TEXT    NOT NULL DEFAULT 'staff' CHECK (source IN ('staff', 'online')),
   weigh_later  INTEGER NOT NULL DEFAULT 0,           -- 1 = customer didn't know the weight; staff price it at pickup
+  priced_at    TEXT,                                 -- when the shop set the bill; after that only the owner can change it
   created_by   INTEGER REFERENCES users(id) ON DELETE SET NULL,
   created_at   TEXT    NOT NULL,
   updated_at   TEXT    NOT NULL

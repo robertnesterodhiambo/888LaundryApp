@@ -9,7 +9,7 @@ import { startBackups } from './lib/backup.js';
 import {
   BUSINESS, normalizePhone, validPhone, nairobiDate, nowIso, STATUSES, CLOSED,
   liveOffers, publicOffer, offerIsLive, discountFor, loadOrder, loadOrders, customerView, employeeView, CUSTOMER_CAN_CHANGE,
-  createOrder, updateOrder, setStatus, EXPENSE_CATEGORIES, PIECES, readPieces, savePieces, cleanCode, findMpesaCode, listView, BALANCE_SQL, priceOrder, NEEDS_PRICE_AFTER, flowOf, slotProblem, HOURS, HOURS_TEXT, nairobiNowLocal,
+  createOrder, updateOrder, setStatus, EXPENSE_CATEGORIES, PIECES, readPieces, savePieces, cleanCode, findMpesaCode, listView, BALANCE_SQL, priceOrder, workStarted, sameItems, flowOf, slotProblem, HOURS, HOURS_TEXT, nairobiNowLocal,
 } from './lib/logic.js';
 import {
   hashPassword, checkPassword, passwordProblem, startSession, endSession, loadUser, isStaff,
@@ -330,7 +330,7 @@ export function createApp(db) {
   staff.get('/orders/:number', (req, res) => {
     const o = loadOrder(db, 'o.number = ?', req.params.number);
     if (!o || notForEmployee(req, o)) return res.status(404).json({ error: 'Order not found. Finished, paid orders are only shown to the owner.' });
-    const statuses = Object.entries(STATUSES).filter(([key]) => isOwner(req) || key !== 'cancelled').map(([key, label]) => ({ key, label }));
+    const statuses = Object.entries(STATUSES).filter(([key]) => (key === 'cancelled' ? isOwner(req) : flowOf(o.service).includes(key))).map(([key, label]) => ({ key, label }));
     res.json({ order: shown(req, o), statuses });
   });
 
@@ -403,10 +403,21 @@ export function createApp(db) {
     const d = readStaffOrder({ ...req.body, phone: o.customer.phone }, rows);
     checkTimes(d, { pickupAt: o.pickupAt, deliverAt: o.deliverAt });
     if (isOwner(req)) db.prepare('UPDATE customers SET name = ? WHERE id = ?').run(d.name, o.customer.id);
-    else { d.deliveryFee = o.deliveryFee; d.discount = o.discount; } // employees can't change money
+    else {
+      d.deliveryFee = o.deliveryFee; d.discount = o.discount; // employees can't change money
+      if (o.billLocked && !sameItems(o, d.quantities)) throw new Bad(BILL_LOCKED, 'items');
+      if (o.billLocked && o.deliveryFee && d.service !== o.service) throw new Bad(BILL_LOCKED, 'service'); // would drop the delivery fee
+    }
+    // First pricing of a "weigh it for me" order: use the promo code the customer booked with.
+    if (!o.lines.length && o.offerId && !d.discount) {
+      const offer = db.prepare('SELECT * FROM offers WHERE id = ?').get(o.offerId);
+      if (offer) d.discount = discountFor(offer, subtotalOf(d.quantities));
+    }
     updateOrder(db, o, d);
     res.json({ number: o.number });
   });
+
+  const BILL_LOCKED = 'This order is already priced. Only the owner can change the bill.';
 
   /** Checks an M-Pesa code: right shape, and not already used for another payment. */
   function checkMpesa(raw, field) {
@@ -451,6 +462,7 @@ export function createApp(db) {
     const usedIds = o.lines.map((l) => l.priceId).filter((x) => x != null);
     const rows = db.prepare(`SELECT * FROM prices WHERE active = 1 OR id IN (${usedIds.map(() => '?').join(',') || 'NULL'}) ORDER BY sort_order, name`).all(...usedIds);
     const qs = quantities(req.body.items, rows);
+    if (!isOwner(req) && o.billLocked) throw new Bad(BILL_LOCKED, 'items');
     const offer = o.offerId ? db.prepare('SELECT * FROM offers WHERE id = ?').get(o.offerId) : null;
     priceOrder(db, o, qs, offer);
     res.json({ order: shown(req, loadOrder(db, 'o.id = ?', o.id)) });
@@ -472,11 +484,12 @@ export function createApp(db) {
     if (notForEmployee(req, o)) return res.status(404).json({ error: 'Order not found.' });
     const a = req.body.action;
     const target = a === 'next' ? o.next : a === 'back' ? o.previous : a === 'set' && STATUSES[req.body.status] ? req.body.status : null;
+    if (target && target !== 'cancelled' && !flowOf(o.service).includes(target))
+      throw new Bad(`${STATUSES[target]} is not a step for ${o.service === 'drop' ? 'a drop-off' : 'this'} order.`, 'status');
     if (!target) throw new Bad('That step is not available for this order.', 'status');
     if (target === 'cancelled' && !isOwner(req)) throw new Bad('Only the owner can cancel an order.', 'status');
     // Laundry can't be washed, made ready or delivered until it has been weighed and priced.
-    const flow = flowOf(o.service);
-    const pastQueue = target !== 'cancelled' && flow.indexOf(target) > flow.indexOf(NEEDS_PRICE_AFTER);
+    const pastQueue = workStarted(o.service, target);
     // Clothes are counted before any work starts, so nothing can go missing unnoticed.
     if (pastQueue && !o.pieces?.total)
       throw new Bad('Count the clothes first: fill in the Clothes count and save it, then continue to spotting.', 'status');

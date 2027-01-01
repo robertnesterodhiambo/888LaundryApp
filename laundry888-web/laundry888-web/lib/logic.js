@@ -53,6 +53,13 @@ export function previousStatus(o) {
   return i > 0 ? f[i - 1] : null;
 }
 
+// An order with nothing priced can't go further than this step.
+export const NEEDS_PRICE_AFTER = 'in_queue';
+export function workStarted(service, status) {
+  const f = flowOf(service);
+  return f.indexOf(status) > f.indexOf(NEEDS_PRICE_AFTER);
+}
+
 // ---------- offers ----------
 export function offerIsLive(o, day = nairobiDate()) {
   return !!o.active && (!o.starts_on || o.starts_on <= day) && (!o.ends_on || o.ends_on >= day);
@@ -137,6 +144,8 @@ function decorate(o, lines, payments, events, pieces) {
     next: nextStatus(o), nextLabel: nextStatus(o) ? labelFor(o.service, nextStatus(o)) : null,
     previous: previousStatus(o), closed: CLOSED.includes(o.status),
     subtotal, total, paid, balance: Math.max(0, total - paid),
+    // Priced by the shop, or work has started. Items a customer typed while booking online are only an estimate.
+    billLocked: lines.length > 0 && (o.source === 'staff' || !!o.priced_at || workStarted(o.service, o.status)),
     pieces,
   };
 }
@@ -201,7 +210,7 @@ export function customerLabel(service, status) {
 export const CUSTOMER_CAN_CHANGE = ['pending', 'confirmed'];
 
 export function customerView(o) {
-  const { history, payments, pieces, customer, nextLabel, ...rest } = o;
+  const { history, payments, pieces, customer, nextLabel, billLocked, ...rest } = o;
   const { code, ...who } = customer; // the code name is for staff only
   return {
     ...rest, customer: who,
@@ -216,8 +225,9 @@ export function customerView(o) {
 function newNumber(db) {
   const day = nairobiDate();
   const prefix = `${day.slice(8, 10)}${day.slice(5, 7)}${day.slice(2, 4)}-`;
-  const row = db.prepare("SELECT number FROM orders WHERE number LIKE ? ORDER BY number DESC LIMIT 1").get(prefix + '%');
-  const n = row ? parseInt(row.number.slice(prefix.length), 10) + 1 : 1;
+  // Compare the count as a number: as text, "99" sorts after "100" and the 101st order of a day would fail.
+  const n = db.prepare('SELECT COALESCE(MAX(CAST(substr(number, ?) AS INTEGER)), 0) + 1 AS n FROM orders WHERE number LIKE ?')
+    .get(prefix.length + 1, prefix + '%').n;
   return prefix + String(n).padStart(2, '0');
 }
 
@@ -254,6 +264,12 @@ export function createOrder(db, { customerId, service, quantities, userId = null
   });
 }
 
+/** True when these quantities are exactly what the order already has. */
+export function sameItems(order, quantities) {
+  const had = new Map(order.lines.map((l) => [l.priceId, l.qty]));
+  return had.size === quantities.length && quantities.every(({ price, qty }) => had.get(price.id) === qty);
+}
+
 export function updateOrder(db, order, { service, location, pickupAt, deliverAt, deliveryFee, discount, notes, quantities }) {
   const deliv = service === 'delivery';
   tx(db, () => {
@@ -267,6 +283,7 @@ export function updateOrder(db, order, { service, location, pickupAt, deliverAt,
     for (const l of order.lines) if (l.priceId != null) keep[l.priceId] = l.price;
     writeLines(db, order.id, quantities, keep);
     if (quantities.length) db.prepare('UPDATE orders SET weigh_later = 0 WHERE id = ?').run(order.id);
+    if (order.billLocked || !sameItems(order, quantities)) lockBill(db, order.id);
   });
 }
 
@@ -282,10 +299,13 @@ export function priceOrder(db, order, quantities, offer) {
       discount = discountFor(offer, sub);
     }
     db.prepare('UPDATE orders SET weigh_later = 0, discount = ?, updated_at = ? WHERE id = ?').run(discount, nowIso(), order.id);
+    lockBill(db, order.id);
   });
 }
-// An order with nothing priced can't go further than this step.
-export const NEEDS_PRICE_AFTER = 'in_queue';
+/** Marks the bill as set by the shop, so from now on only the owner can change it. */
+function lockBill(db, orderId) {
+  db.prepare('UPDATE orders SET priced_at = COALESCE(priced_at, ?) WHERE id = ?').run(nowIso(), orderId);
+}
 
 export function setStatus(db, order, status, userId) {
   if (!STATUSES[status] || status === order.status) return;
@@ -293,6 +313,8 @@ export function setStatus(db, order, status, userId) {
     const now = nowIso();
     db.prepare('UPDATE orders SET status = ?, updated_at = ? WHERE id = ?').run(status, now, order.id);
     db.prepare('INSERT INTO status_events (order_id, status, at, by_user) VALUES (?, ?, ?, ?)').run(order.id, status, now, userId);
+    // Once work starts the bill stays locked, even if the order is moved back a step.
+    if (order.lines.length && (workStarted(order.service, status) || workStarted(order.service, order.status))) lockBill(db, order.id);
   });
 }
 

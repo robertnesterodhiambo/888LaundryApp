@@ -608,3 +608,66 @@ test('M-Pesa codes: real format only, never twice, and a pasted SMS works', asyn
   const r = await owner('/api/staff/orders', { method: 'POST', body: { name: 'Mpesa Two', phone: '0711000888', service: 'drop', items: { [priceId('Duvet')]: 1 }, payAmount: 500, payMethod: 'mpesa', payCode: 'ULJ2V7CKHD' } });
   assert.equal(r.data.field, 'payCode');
 });
+
+test('more than 100 orders in a day keep counting up', async () => {
+  const owner = await staffLogin('owner', 'Owner-pass-123');
+  const prefix = nairobiDate().split('-').reverse().map((x) => x.slice(-2)).join('') + '-';
+  const last = async () => (await owner('/api/staff/orders', { method: 'POST', body: { name: 'Busy', phone: '0744000001', service: 'drop', items: { [priceId('Basket')]: 1 } } }));
+  const first = await last();
+  db.prepare('UPDATE orders SET number = ? WHERE number = ?').run(prefix + '99', first.data.number);
+  assert.equal((await last()).data.number, prefix + '100');
+  assert.equal((await last()).data.number, prefix + '101');
+});
+
+test('orders can only be moved to steps of their own service', async () => {
+  const jane = await staffLogin(), owner = await staffLogin('owner', 'Owner-pass-123');
+  const { number } = (await owner('/api/staff/orders', { method: 'POST', body: { name: 'Busy', phone: '0744000001', service: 'drop', items: { [priceId('Basket')]: 1 } } })).data;
+  for (const status of ['en_route', 'pending'])
+    assert.equal((await jane(`/api/staff/orders/${number}/status`, { method: 'POST', body: { action: 'set', status } })).status, 400, status);
+  const { data } = await jane(`/api/staff/orders/${number}`);
+  assert.equal(data.order.status, 'in_queue');
+  assert.ok(!data.statuses.some((s) => s.key === 'en_route'));
+});
+
+test('once the shop has priced an order, only the owner can change the bill', async () => {
+  const jane = await staffLogin(), owner = await staffLogin('owner', 'Owner-pass-123');
+  const B = priceId('Basket');
+  const total = async (n) => (await owner(`/api/staff/orders/${n}`)).data.order.total;
+  const edit = (who, n, items, extra = {}) => who(`/api/staff/orders/${n}`, { method: 'PUT', body: { name: 'Bill', service: 'delivery', location: 'Block D', items, ...extra } });
+  const items = (who, n, q) => who(`/api/staff/orders/${n}/items`, { method: 'PUT', body: { items: { [B]: q } } });
+  const { number: n } = (await owner('/api/staff/orders', { method: 'POST', body: { name: 'Bill', phone: '0744000002', service: 'delivery', location: 'Block C', deliveryFee: 100, items: { [B]: 3 } } })).data;
+  assert.equal((await items(jane, n, 1)).status, 400);
+  assert.equal((await edit(jane, n, { [B]: 1 })).status, 400);
+  assert.equal((await edit(jane, n, { [B]: 3 }, { service: 'drop' })).status, 400, 'would drop the delivery fee');
+  assert.equal(await total(n), 1900);
+  assert.equal((await edit(jane, n, { [B]: 3 })).status, 200, 'other details can still be edited');
+  assert.equal((await edit(owner, n, { [B]: 2 }, { deliveryFee: 100 })).status, 200);
+  assert.equal(await total(n), 1300);
+
+  // A customer's own online estimate can be corrected once by an employee, then it is locked.
+  const c = await customer('0744000003', 'Estimate');
+  const { number: e } = (await book(c, { items: { [B]: 1 } })).data;
+  assert.equal((await edit(jane, e, { [B]: 2 })).status, 200);
+  assert.equal((await edit(jane, e, { [B]: 1 })).status, 400);
+  assert.equal(await total(e), 1200);
+
+  // Starting work also locks it, and moving back a step doesn't unlock it.
+  const { number: w } = (await book(c, { items: { [B]: 2 } })).data;
+  await jane(`/api/staff/orders/${w}/pieces`, { method: 'PUT', body: { pieces: { shirts: 4 } } });
+  for (const status of ['spotting', 'in_queue'])
+    assert.equal((await jane(`/api/staff/orders/${w}/status`, { method: 'POST', body: { action: 'set', status } })).status, 200);
+  assert.equal((await items(jane, w, 1)).status, 400);
+  assert.equal((await c('/api/my/orders')).data.active[0].billLocked, undefined);
+});
+
+test('pricing a weigh-later order through Edit keeps the promo discount', async () => {
+  const owner = await staffLogin('owner', 'Owner-pass-123');
+  await owner('/api/owner/offers', { method: 'POST', body: { title: 'Edit ten', code: 'EDIT10', kind: 'percent', value: 10, membersOnly: false } });
+  const c = await customer('0744000004', 'Promo');
+  const { number } = (await book(c, { items: {}, weighLater: true, offerCode: 'EDIT10' })).data;
+  const edit = (discount) => owner(`/api/staff/orders/${number}`, { method: 'PUT', body: { name: 'Promo', service: 'delivery', location: 'Block C', discount, items: { [priceId('Basket')]: 2 } } });
+  assert.equal((await edit(0)).status, 200);
+  assert.equal((await owner(`/api/staff/orders/${number}`)).data.order.discount, 120);
+  await edit(0); // the owner can still remove it afterwards
+  assert.equal((await owner(`/api/staff/orders/${number}`)).data.order.discount, 0);
+});

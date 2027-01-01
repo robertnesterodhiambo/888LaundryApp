@@ -4,7 +4,7 @@ A web app for the laundry. Customers log in to book pickups and follow their ord
 
 - **Front end:** plain HTML, CSS and JavaScript in `public/`. No frameworks.
 - **Server:** Node.js with Express (`server.js`). It saves everything and checks who is allowed to do what.
-- **Database:** one SQLite file, `data/laundry.db`. It comes with your price list already loaded. The tables are described in `schema.sql`.
+- **Database:** one SQLite file, `data/laundry.db`. It is created with your price list the first time you run `npm run setup` or `npm start`. The tables are described in `schema.sql`.
 
 ## What it does
 
@@ -27,7 +27,7 @@ A web app for the laundry. Customers log in to book pickups and follow their ord
 - Move orders through the steps ("Mark as …", undo, jump to a step), and see pickups and deliveries for the day.
 - **Clothes count:** on each order, note how many pieces came in: shirts and tops, trousers and bottoms, socks (pairs), odd socks, towels, bedding, curtains, duvets, mats, shoes (pairs), bags and carpets. The app saves who counted and when. Customers see the count in their account and on the Track page, and it prints on the receipt. The order list shows "Not counted yet" until it's done.
 - **Payments:** they see each order's bill and balance, open the **Unpaid** list (including delivered orders that still owe), print receipts and record M-Pesa or cash payments. Each payment is saved with their name as "Confirmed by" and they can't change or delete it.
-- **No shop money:** they don't see the Money page, daily or monthly totals, expenses, profit, the customer list, prices, offers or staff. They can't change delivery fees or discounts, or cancel orders.
+- **No shop money:** they don't see the Money page, daily or monthly totals, expenses, profit, the customer list, prices, offers or staff. They can't change delivery fees or discounts, change a bill once the shop has priced it, or cancel orders. Items a customer typed while booking online are only an estimate, so an employee can correct them once, before spotting starts.
 - Can enter orders only for customers already on the list, found with the **Find a returning customer** search (code name, name or phone). They **can't add customers or staff**, and the search shows only a few matches with the phone partly hidden (••• ••• 678).
 - **Customer code names:** employees and the owner can give a customer a short code such as MAMA-JOY or OLD-7, from the order page. Codes are unique, only staff see them, and they make returning customers who call in quick to find.
 
@@ -72,7 +72,9 @@ It handles well over 1,000 page loads a second. Logins check passwords on a back
 
 - `data/laundry.db` is the only place your orders, customers and payments live.
 - **Automatic backups:** while the app runs, it saves a full copy once a day to `data/backups/` and keeps the last 14 days. Those copies are on the same computer, so also copy the `backups` folder to Google Drive or a flash disk every week. If the computer dies, that copy is your business.
-- **To restore:** stop the app, replace `data/laundry.db` with a backup file (renamed to `laundry.db`), and start it again.
+- **Never copy or replace `laundry.db` by itself while the app is running.** Recent records can still be in `laundry.db-wal` next to it. Use the files in `data/backups/`.
+- The database is not saved to Git, because it holds customers' phone numbers and orders.
+- **To restore:** stop the app, replace `data/laundry.db` with a backup file (renamed to `laundry.db`), delete `laundry.db-wal` and `laundry.db-shm` if they are there, and start it again.
 - You can open it with the free **DB Browser for SQLite** to look at tables or export to Excel. Don't edit orders there while the app is running.
 - Money is stored in whole shillings. Times are saved in UTC and shown in Nairobi time.
 
@@ -111,7 +113,7 @@ public/              the pages: index, login, signup, account, track, staff
 public/css/style.css the 888 colours and layout
 public/js/           the page scripts (common.js is shared)
 tests/api.test.js    automatic checks (npm test)
-data/laundry.db      the database (starts with prices only)
+data/laundry.db      the database (created on first run, never saved to Git)
 ```
 
 ## Later
