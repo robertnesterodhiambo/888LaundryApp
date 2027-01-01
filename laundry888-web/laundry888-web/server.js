@@ -9,7 +9,7 @@ import { startBackups } from './lib/backup.js';
 import {
   BUSINESS, normalizePhone, validPhone, nairobiDate, nowIso, STATUSES, CLOSED,
   COUNTED_FIRST_SQL, liveOffers, publicOffer, offerIsLive, discountFor, loadOrder, loadOrders, customerView, employeeView, CUSTOMER_CAN_CHANGE,
-  createOrder, updateOrder, setStatus, EXPENSE_CATEGORIES, PIECES, readPieces, savePieces, cleanCode, findMpesaCode, listView, BALANCE_SQL, priceOrder, workStarted, sameItems, flowOf, slotProblem, deliversTooEarly, HOURS, HOURS_TEXT, nairobiNowLocal, deleteOrder, LIVE_PAYMENT,
+  createOrder, updateOrder, setStatus, EXPENSE_CATEGORIES, PIECES, readPieces, savePieces, cleanCode, findMpesaCode, listView, BALANCE_SQL, priceOrder, workStarted, sameItems, flowOf, slotProblem, deliversTooEarly, HOURS, HOURS_TEXT, nairobiNowLocal, deleteOrder, LIVE_PAYMENT, issueReceipt,
 } from './lib/logic.js';
 import {
   hashPassword, checkPassword, passwordProblem, startSession, endSession, loadUser, isStaff,
@@ -517,6 +517,13 @@ export function createApp(db) {
     db.prepare('INSERT INTO payments (order_id, amount, method, code, received_at, recorded_by) VALUES (?, ?, ?, ?, ?, ?)')
       .run(o.id, amount, method, code, nowIso(), req.user.id);
     res.status(201).json({ order: shown(req, loadOrder(db, 'o.id = ?', o.id)) });
+  });
+
+  // Printing a receipt: gives the order its receipt number the first time, and returns the bill as it is now.
+  staff.post('/orders/:number/receipt', (req, res) => {
+    const o = loadOrder(db, 'o.number = ?', req.params.number);
+    if (!o || notForEmployee(req, o)) return res.status(404).json({ error: 'Order not found.' });
+    res.json({ receipt: issueReceipt(db, o.id), order: shown(req, o) });
   });
 
   staff.get('/pickups', (req, res) => {

@@ -282,14 +282,51 @@ footer.site .base{border-top:1px solid rgba(255,255,255,.12);margin-top:28px;pad
 
 /* ---------- receipt (printing) ---------- */
 #receipt{display:none}
+/* Fixed colours, not the light/dark ones: paper is always white. Anything that matters is dark on white,
+   so it also reads on a black-and-white receipt printer. */
 @media print{
-  body *{visibility:hidden}
-  #receipt,#receipt *{visibility:visible}
-  #receipt{display:block;position:absolute;left:0;top:0;width:76mm;font:12px/1.4 var(--body);color:#000}
-  #receipt h3{font-size:15px;margin:0 0 4px}
-  #receipt table td{padding:2px 0;border:0;background:none}
-  #receipt .c{text-align:center}
-  #receipt hr{border:0;border-top:1px dashed #000;margin:8px 0}
+  body:has(#receipt > *){background:#fff}
+  body:has(#receipt > *) > :not(#receipt){display:none!important}
+  #receipt{display:block;width:100%;max-width:76mm;color:#17142e;font:12px/1.4 var(--body);color-scheme:light;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+}
+.rc-top{display:flex;align-items:center;gap:10px;padding:12px;border-radius:10px;background:var(--grad);color:#fff}
+.rc-mark{flex:none;display:grid;place-items:center;width:44px;height:44px;border-radius:10px;background:#fff;color:#43338f;font:800 17px/1 var(--head);letter-spacing:-.02em}
+.rc-name{font:800 17px/1.15 var(--head)}
+.rc-top p{margin:3px 0 0;font-size:11px;line-height:1.35}
+.rc-no{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px 10px;padding:12px 0 10px;border-bottom:2px solid #43338f}
+.rc-no small{display:block;font-size:11px;color:#4a4763}
+.rc-no b{display:block;font:800 19px/1.2 var(--head);color:#43338f}
+.rc-no .rc-stamp{padding:4px 10px;border:2px solid;border-radius:7px;font:800 12px/1.2 var(--head)}
+.rc-paid{color:#0b6636}.rc-due{color:#9a3412}
+.rc-facts{margin:10px 0}
+#receipt dl{display:grid;grid-template-columns:auto 1fr;gap:3px 12px;margin:0 0 3px}
+#receipt dt{color:#4a4763}
+#receipt dd{margin:0;text-align:right;font-weight:600;overflow-wrap:anywhere}
+#receipt h3{margin:14px 0 2px;font:700 13px/1.3 var(--head);color:#43338f}
+#receipt table{width:100%;border-collapse:collapse;font-size:12px}
+#receipt td{padding:5px 0;border:0;border-bottom:1px solid #d6d3e6;background:none;color:inherit;vertical-align:top}
+#receipt tr:last-child td{border-bottom:0}
+#receipt td:last-child{padding-left:10px;text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+#receipt td small{display:block;font-size:11px;color:#4a4763}
+#receipt tr,.rc-top,.rc-no,.rc-sum,.rc-foot{break-inside:avoid}
+#receipt h3{break-after:avoid}
+.rc-sum{margin-top:10px}
+.rc-sum div{display:flex;justify-content:space-between;gap:10px;padding:2px 0;font-variant-numeric:tabular-nums}
+.rc-sum .rc-total{margin:5px 0;padding:8px 0;border-block:2px solid #43338f;font:800 17px/1.2 var(--head);color:#43338f}
+.rc-sum .rc-bal{font-weight:700;font-size:14px}
+.rc-pieces{margin:4px 0 0}
+.rc-foot{margin-top:16px;padding-top:10px;border-top:2px solid #43338f;text-align:center;text-wrap:balance;font-size:11px}
+.rc-foot p{margin:0 0 5px}
+.rc-foot .rc-thanks{font:700 14px/1.3 var(--head);color:#43338f}
+/* A4, A5 or Letter: a larger receipt in the middle of the page */
+@media print and (min-width:110mm){
+  #receipt{max-width:150mm;margin:0 auto;font-size:14px}
+  .rc-top{padding:18px 20px;gap:16px}.rc-mark{width:60px;height:60px;font-size:23px}.rc-name{font-size:25px}.rc-top p{font-size:13px}
+  .rc-no small{font-size:13px}.rc-no b{font-size:26px}.rc-no .rc-stamp{font-size:16px;padding:6px 16px}
+  .rc-facts{display:grid;grid-template-columns:1fr 1fr;gap:30px;margin:16px 0}#receipt dl{gap:6px 14px;align-content:start}#receipt dd{text-align:left}
+  #receipt h3{font-size:16px;margin-top:20px}#receipt table{font-size:14px}#receipt td{padding:8px 0}#receipt td small{font-size:12px}
+  .rc-sum{width:60%;margin-left:auto}.rc-sum .rc-total{font-size:21px}.rc-sum .rc-bal{font-size:16px}
+  .rc-foot{margin-top:26px;font-size:13px}.rc-foot .rc-thanks{font-size:17px}
 }
 .card.flush{padding:0;overflow:hidden}
 .card.flush td,.card.flush th{padding:12px 14px}

@@ -19,7 +19,7 @@ A web app for the laundry. Customers log in to book pickups and follow their ord
 - **Change or cancel:** until the laundry is picked up, customers can cancel or move the pickup themselves from My orders. A moved pickup goes back to waiting for your confirmation.
 - **Guests keep their booking:** after booking as a guest, signing up on the same phone with the same number saves that booking into the new account. Someone signing up with that number on another phone does not get it.
 - **Forgotten password:** the login page says to call the shop. The owner presses **Reset password** on the Customers page and reads the temporary password out, and customers can change it under My details. Every password box has a Show button.
-- **Track:** the Track page remembers the order just booked on that phone, and the receipt prints the Track address.
+- **Track:** the Track page remembers the order just booked on that phone, and the receipt prints the Track address once the site is online (a `localhost` or Wi-Fi address is left off, because customers can't open it).
 - **Fair limits:** guest bookings are limited per phone number (6 a day), not per internet address, so customers sharing mobile data aren't blocked.
 
 **Employees** (staff login)
@@ -27,6 +27,7 @@ A web app for the laundry. Customers log in to book pickups and follow their ord
 - Move orders through the steps ("Mark as …", undo, jump to a step), and see pickups and deliveries for the day.
 - **Clothes count:** on each order, note how many pieces came in: shirts and tops, trousers and bottoms, socks (pairs), odd socks, towels, bedding, curtains, duvets, mats, shoes (pairs), bags and carpets. The app saves who counted and when. Customers see the count in their account and on the Track page, and it prints on the receipt. The order list shows "Not counted yet" until it's done.
 - **Payments:** they see each order's bill and balance, open the **Unpaid** list (including delivered orders that still owe), print receipts and record M-Pesa or cash payments. Each payment is saved with their name as "Confirmed by" and they can't change or delete it.
+- **Receipts:** press **Receipt** on an order. It prints in the 888 colours with its own receipt number (RCT-00001, RCT-00002 and so on), given the first time it is printed. Printing again keeps the number and shows the latest payments. It fits 80 mm receipt paper and A4 or A5, and stays readable in black and white. The name, phone and location come from the `BUSINESS_` settings below.
 - **No shop money:** they don't see the Money page, daily or monthly totals, expenses, profit, the customer list, prices, offers or staff. They can't change delivery fees or discounts, change a bill once the shop has priced it, or cancel orders. Items a customer typed while booking online are only an estimate, so an employee can correct them once, before spotting starts.
 - Can enter orders only for customers already on the list, found with the **Find a returning customer** search (code name, name or phone). They **can't add customers or staff**, and the search shows only a few matches with the phone partly hidden (••• ••• 678).
 - **Customer code names:** employees and the owner can give a customer a short code such as MAMA-JOY or OLD-7, from the order page. Codes are unique, only staff see them, and they make returning customers who call in quick to find.
@@ -89,7 +90,7 @@ Optional environment variables (set them before `npm start`):
 |---|---|---|
 | `PORT` | Web port | `3000` |
 | `DB_FILE` | Path of the database file | `data/laundry.db` |
-| `BUSINESS_NAME`, `BUSINESS_PHONE`, `BUSINESS_LOCATION` | Shown on pages | 888 Laundry Mart, 0769404327, Zimmerman, Nairobi |
+| `BUSINESS_NAME`, `BUSINESS_PHONE`, `BUSINESS_LOCATION` | Shown on some pages and the receipt | 888 Laundry Mart, 0769404327, Zimmerman, Nairobi |
 | `ROOT_ADMIN_PASSWORD` | Password of the Root_Admin login that opens Deleted orders | none, so Deleted orders can't be opened |
 | `COOKIE_SECURE` | Set to `1` when the site runs on https | off |
 
@@ -119,7 +120,7 @@ schema.sql           the database tables
 scripts/setup.js     npm run setup: creates the owner login
 public/              the pages: index, login, signup, account, track, staff
 public/css/style.css the 888 colours and layout
-public/js/           the page scripts (common.js is shared, motion.js holds the transitions)
+public/js/           the page scripts (common.js is shared, motion.js holds the transitions, receipt.js the printed receipt)
 tests/api.test.js    automatic checks (npm test)
 data/laundry.db      the database (created on first run, never saved to Git)
 ```
