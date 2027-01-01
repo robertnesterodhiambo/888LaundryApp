@@ -9,7 +9,7 @@ import { startBackups } from './lib/backup.js';
 import {
   BUSINESS, normalizePhone, validPhone, nairobiDate, nowIso, STATUSES, CLOSED,
   COUNTED_FIRST_SQL, liveOffers, publicOffer, offerIsLive, discountFor, loadOrder, loadOrders, customerView, employeeView, CUSTOMER_CAN_CHANGE,
-  createOrder, updateOrder, setStatus, EXPENSE_CATEGORIES, PIECES, readPieces, savePieces, cleanCode, findMpesaCode, listView, BALANCE_SQL, priceOrder, workStarted, sameItems, flowOf, slotProblem, HOURS, HOURS_TEXT, nairobiNowLocal, deleteOrder, LIVE_PAYMENT,
+  createOrder, updateOrder, setStatus, EXPENSE_CATEGORIES, PIECES, readPieces, savePieces, cleanCode, findMpesaCode, listView, BALANCE_SQL, priceOrder, workStarted, sameItems, flowOf, slotProblem, deliversTooEarly, HOURS, HOURS_TEXT, nairobiNowLocal, deleteOrder, LIVE_PAYMENT,
 } from './lib/logic.js';
 import {
   hashPassword, checkPassword, passwordProblem, startSession, endSession, loadUser, isStaff,
@@ -42,6 +42,8 @@ function localDateTime(v, field) {
   if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(s) || isNaN(Date.parse(s))) throw new Bad('Enter a valid date and time.', field);
   return s;
 }
+/** '2026-12-20T10:00' -> 'Sun, 20 Dec, 10:00' */
+const localWords = (s) => new Date(s + ':00Z').toLocaleDateString('en-KE', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' }) + ', ' + s.slice(11);
 /** items: {priceId: qty} -> [{price, qty}] using the given price rows */
 function quantities(items, priceRows) {
   const out = [];
@@ -269,6 +271,9 @@ export function createApp(db) {
     if (!/^\d{2}:\d{2}$/.test(time)) throw new Bad('Choose a pickup time.', 'pickupTime');
     const problem = slotProblem(`${day}T${time}`);
     if (problem) throw new Bad(problem, 'pickupTime');
+    // The shop sets the delivery time, so a customer can't move the pickup past it.
+    if (deliversTooEarly(`${day}T${time}`, o.deliverAt))
+      throw new Bad(`Your delivery is set for ${localWords(o.deliverAt)}. Choose a pickup time before that, or call us on 0769 404 327 to move the delivery.`, 'pickupTime');
     db.prepare('UPDATE orders SET pickup_at = ?, updated_at = ? WHERE id = ?').run(`${day}T${time}`, nowIso(), o.id);
     // A confirmed pickup at a new time needs the shop to confirm again.
     if (o.status === 'confirmed') setStatus(db, o, 'pending', req.user.id);
@@ -341,7 +346,7 @@ export function createApp(db) {
       const problem = slotProblem(d[field], nairobiNowLocal(), what);
       if (problem) throw new Bad(problem, field);
     }
-    if (d.service === 'delivery' && d.pickupAt && d.deliverAt && d.deliverAt <= d.pickupAt) throw new Bad('Delivery must be after pickup.', 'deliverAt');
+    if (d.service === 'delivery' && deliversTooEarly(d.pickupAt, d.deliverAt)) throw new Bad('Delivery must be after pickup.', 'deliverAt');
   }
 
   function readStaffOrder(b, priceRows) {

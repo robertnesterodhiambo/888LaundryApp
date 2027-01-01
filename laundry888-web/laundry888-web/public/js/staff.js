@@ -9,27 +9,32 @@ import { glide, holdToConfirm, openMenu, skeleton, withProgress } from './motion
 const nowLocal = () => new Date(Date.now() + 3 * 3600e3).toISOString().slice(0, 16); // shop time (Nairobi)
 
 /** A date box plus a list of open times. Only times in working hours and after now can be picked.
- *  An order's existing time stays selectable so old orders can still be saved unchanged. */
+ *  An order's existing time stays selectable so old orders can still be saved unchanged.
+ *  after = another picker whose time must come first (delivery after pickup). A time already chosen stays
+ *  on the list if the pickup is moved past it, so saving shows the problem instead of dropping the delivery. */
 const timePickerHtml = (key, label, current) => `
   <label class="deliv">${label} date<input type="date" data-tp="${key}-date" value="${esc(current ? current.slice(0, 10) : '')}"></label>
   <label class="deliv" data-field="${key}">${label} time<select data-tp="${key}-time"></select></label>`;
-function wireTimePicker(f, key, current, hours) {
+function wireTimePicker(f, key, current, hours, after) {
   const date = $(`[data-tp="${key}-date"]`, f), time = $(`[data-tp="${key}-time"]`, f);
   const fill = () => {
     const now = nowLocal();
-    date.min = firstOpenDay(hours, now);
+    const open = firstOpenDay(hours, now), first = after?.date.value || '';
+    date.min = first > open ? first : open;
     const keep = time.value || (current && date.value === current.slice(0, 10) ? current.slice(11, 16) : '');
-    const slots = date.value ? slotsFor(date.value, hours, now) : [];
+    const slots = date.value ? slotsFor(date.value, hours, now)
+      .filter((t) => t === keep || !first || `${date.value}T${t}` > `${first}T${after.time.value}`) : [];
     if (keep && current && date.value === current.slice(0, 10) && keep === current.slice(11, 16) && !slots.includes(keep)) slots.unshift(keep);
     time.innerHTML = !date.value ? '<option value="">Choose a date first</option>'
       : slots.length ? '<option value="">No time set</option>' + slots.map((t) => `<option value="${t}"${t === keep ? ' selected' : ''}>${timeLabel(t)}</option>`).join('')
-      : '<option value="">No open times on this day</option>';
+      : `<option value="">${date.value < first ? 'Choose a day after the pickup' : 'No open times on this day'}</option>`;
   };
   date.addEventListener('change', () => { time.value = ''; fill(); });
   time.addEventListener('focus', fill);
+  for (const el of after ? [after.date, after.time] : []) el.addEventListener('change', fill);
   fill();
   setInterval(fill, 60_000); // times that pass while the page is open drop off the list
-  return () => (date.value && time.value ? `${date.value}T${time.value}` : '');
+  return { date, time, value: () => (date.value && time.value ? `${date.value}T${time.value}` : '') };
 }
 
 const codeChip = (c) => (c?.code ? ` <span class="code-chip" title="Customer code (staff only)">${esc(c.code)}</span>` : '');
@@ -393,15 +398,19 @@ async function orderFormView(number) {
   const showDeliv = () => $$('.deliv', f).forEach((el) => { el.hidden = f.service.value !== 'delivery'; });
   const upd = () => estimate(f, $('#lines'), $('#tot'), bills);
   f.addEventListener('input', upd); f.addEventListener('change', showDeliv); upd(); showDeliv();
-  const pickupAt = wireTimePicker(f, 'pickupAt', o?.pickupAt, pub.business.hours);
-  const deliverAt = wireTimePicker(f, 'deliverAt', o?.deliverAt, pub.business.hours);
+  const pickup = wireTimePicker(f, 'pickupAt', o?.pickupAt, pub.business.hours);
+  const delivery = wireTimePicker(f, 'deliverAt', o?.deliverAt, pub.business.hours, pickup);
   f.addEventListener('submit', async (e) => {
     e.preventDefault(); clearErrors(f);
     if (!o && !picked && !owner) { showErrors(f, Object.assign(new Error('Find and choose the customer first.'), { field: 'customer' })); return; }
+    // A day before the pickup has no times to choose, so stop here or the delivery would be saved as not set.
+    if (f.service.value === 'delivery' && delivery.date.value && delivery.date.value < pickup.date.value) {
+      showErrors(f, Object.assign(new Error('Delivery must be after pickup.'), { field: 'deliverAt' })); return;
+    }
     const body = {
       ...(picked ? { customerId: picked.id } : { name: f.name.value, phone: f.phone.value }),
       service: f.service.value, location: f.location.value,
-      pickupAt: pickupAt(), deliverAt: deliverAt(), notes: f.notes.value, items: readItems(f),
+      pickupAt: pickup.value(), deliverAt: delivery.value(), notes: f.notes.value, items: readItems(f),
       ...(owner ? { deliveryFee: f.deliveryFee.value, discount: f.discount.value } : {}),
       ...(o ? {} : { payAmount: f.payAmount.value, payMethod: f.payMethod.value, payCode: f.payCode.value }),
       ...(o ? {} : { pieces: readPieceInputs($('#pcount')) }),

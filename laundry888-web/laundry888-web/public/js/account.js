@@ -59,6 +59,7 @@ const card = (o) => `<div class="card">
       <label>New date<input type="date" name="pickupDate"></label>
       <label data-field="pickupTime">New time<select name="pickupTime"></select></label>
       <button class="btn pri sm">Save new time</button>
+      ${o.deliverAt ? `<p class="small muted" style="grid-column:1/-1;margin:0">Delivery is set for ${esc(fmtLocal(o.deliverAt))}, so the pickup must be before then. To move the delivery, call us on 0769 404 327.</p>` : ''}
     </form>` : ''}
   <details${o.status === 'pending' ? '' : ' open'}><summary class="small" style="cursor:pointer;font-weight:600;margin-bottom:10px">All steps</summary>${stepsHtml(o)}</details></div>`;
 
@@ -68,6 +69,7 @@ const nowLocal = () => new Date(Date.now() + 3 * 3600e3).toISOString().slice(0, 
 function wireActions(orders) {
   for (const box of $$('.order-actions')) {
     const n = box.dataset.n;
+    const deliverAt = orders.find((o) => o.number === n)?.deliverAt || '';
     const form = $(`form.resched[data-n="${CSS.escape(n)}"]`);
     holdToConfirm($('[data-act=cancel]', box), async () => {
       try { await api(`/my/orders/${encodeURIComponent(n)}/cancel`, { method: 'POST' }); toast('Your booking is cancelled.'); await load(); }
@@ -78,10 +80,12 @@ function wireActions(orders) {
       if (form.hidden) return;
       const fill = () => {
         form.pickupDate.min = firstOpenDay(hours, nowLocal());
+        form.pickupDate.max = deliverAt.slice(0, 10);
         if (!form.pickupDate.value || form.pickupDate.value < form.pickupDate.min) form.pickupDate.value = form.pickupDate.min;
-        const slots = slotsFor(form.pickupDate.value, hours, nowLocal());
+        const slots = slotsFor(form.pickupDate.value, hours, nowLocal())
+          .filter((t) => !deliverAt || `${form.pickupDate.value}T${t}` < deliverAt);
         form.pickupTime.innerHTML = slots.length ? '<option value="">Choose a time</option>' + slots.map((t) => `<option value="${t}">${timeLabel(t)}</option>`).join('')
-          : '<option value="">No times left on this day</option>';
+          : `<option value="">${deliverAt && form.pickupDate.value >= form.pickupDate.max ? 'No times before your delivery' : 'No times left on this day'}</option>`;
       };
       form.pickupDate.onchange = fill;
       fill();

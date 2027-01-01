@@ -382,6 +382,9 @@ export function slotProblem(local, now = nairobiNowLocal(), what = 'pickup') {
   return '';
 }
 
+/** True when a delivery is set for the same time as the pickup or earlier. Either may be empty. */
+export const deliversTooEarly = (pickupAt, deliverAt) => !!pickupAt && !!deliverAt && deliverAt <= pickupAt;
+
 /** A lighter order for lists: no history or payment rows, which lists don't show. */
 export function listView(o) {
   const { history, payments, steps, ...rest } = o;

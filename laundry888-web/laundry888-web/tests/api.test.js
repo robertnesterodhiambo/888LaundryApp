@@ -438,6 +438,31 @@ test('bookings and staff orders refuse times outside working hours', async () =>
   assert.deepEqual(pub.business.hours[0], ['08:00', '14:00']);
 });
 
+test('a pickup can never be moved to or past the delivery time', async () => {
+  const day = (n) => nairobiDate(Date.now() + n * 86400e3);
+  const c = await customer('0704111333', 'Lulu');
+  const { number } = (await book(c)).data;
+  const owner = await staffLogin('owner', 'Owner-pass-123');
+  const edit = { name: 'Lulu', service: 'delivery', location: 'Base', items: { [priceId('Basket')]: 1 } };
+  const save = (pickupAt, deliverAt) => owner(`/api/staff/orders/${number}`, { method: 'PUT', body: { ...edit, pickupAt, deliverAt } });
+  const move = (pickupDate, pickupTime) => c(`/api/my/orders/${number}/reschedule`, { method: 'POST', body: { pickupDate, pickupTime } });
+  assert.equal((await save(day(1) + 'T10:00', day(2) + 'T10:00')).status, 200);
+  for (const [d, t] of [[day(3), '10:00'], [day(2), '10:30'], [day(2), '10:00']]) {
+    const r = await move(d, t);
+    assert.equal(r.status, 400, `${d} ${t}`);
+    assert.equal(r.data.field, 'pickupTime');
+    assert.match(r.data.error, /Your delivery is set for .*, 10:00\. Choose a pickup time before that/);
+  }
+  assert.equal((await c(`/api/my/orders/${number}`)).data.order.pickupAt, day(1) + 'T10:00'); // nothing was saved
+  assert.equal((await move(day(2), '09:30')).status, 200); // same day, before the delivery, is fine
+  // Staff can't save it on an edit either, and can correct an order that already has the wrong dates.
+  let r = await save(day(3) + 'T10:00', day(2) + 'T10:00');
+  assert.equal(r.data.field, 'deliverAt');
+  db.prepare('UPDATE orders SET pickup_at = ? WHERE number = ?').run(day(3) + 'T10:00', number);
+  r = await save(day(3) + 'T10:00', day(4) + 'T10:00');
+  assert.equal(r.status, 200);
+});
+
 test('customer experience: plain words, weigh it for me, cancel and change pickup', async () => {
   const c = await customer('0705111222', 'Nia');
   let r = await book(c, { items: {} });
