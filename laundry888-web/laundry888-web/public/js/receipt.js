@@ -7,7 +7,8 @@ const phoneText = (p) => String(p).replace(/^(\d{4})(\d{3})(\d{3})$/, '$1 $2 $3'
 /** Addresses that only work in the shop (this computer or its Wi-Fi) are no use to a customer. */
 const onlineHost = (h) => !/^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|\[)/.test(h) && h.includes('.');
 
-/** o = the order, receipt = {number, at}, shop = the business details from the server. */
+/** With an agreed final price the server sends the items without prices, and only the total is printed.
+ *  o = the order, receipt = {number, at}, shop = the business details from the server. */
 export function receiptHtml(o, receipt, shop, host = location.host) {
   const priced = o.lines.length > 0;
   const fact = (a, b) => `<dt>${a}</dt><dd>${esc(b)}</dd>`;
@@ -20,7 +21,8 @@ export function receiptHtml(o, receipt, shop, host = location.host) {
     <div class="rc-facts"><dl>${fact('Customer', o.customer.name)}${fact('Phone', phoneText(o.customer.phone))}${fact('Service', o.service === 'delivery' ? 'Pickup and delivery' : 'Drop-off')}</dl>
       <dl>${fact('Receipt date', when(receipt.at))}${fact('Order number', o.number)}${fact('Order date', when(o.createdAt))}</dl></div>
     <h3>Items</h3>
-    ${priced ? `<table><tbody>${o.lines.map((l) => row(l.name, l.unit === 'kg' ? `${qty(l.qty)} kg at ${ksh(l.price)} per kg` : `${qty(l.qty)} × ${ksh(l.price)}`, ksh(l.amount))).join('')}</tbody></table>
+    ${priced ? `<table><tbody>${o.lines.map((l) => l.price == null ? row(l.name, '', l.unit === 'kg' ? qty(l.qty) + ' kg' : '× ' + qty(l.qty))
+      : row(l.name, l.unit === 'kg' ? `${qty(l.qty)} kg at ${ksh(l.price)} per kg` : `${qty(l.qty)} × ${ksh(l.price)}`, ksh(l.amount))).join('')}</tbody></table>
     <div class="rc-sum">${o.deliveryFee || o.discount ? sum('Subtotal', ksh(o.subtotal)) : ''}${o.deliveryFee ? sum('Delivery', ksh(o.deliveryFee)) : ''}${o.discount ? sum('Discount', '−' + ksh(o.discount)) : ''}
       ${sum('Total', ksh(o.total), 'rc-total')}${sum('Paid', ksh(o.paid))}${sum('Balance', ksh(o.balance), 'rc-bal')}</div>`
     : '<p>The price is set after your laundry is weighed.</p>'}

@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { openDb, seedPrices } from '../lib/db.js';
 import { hashPassword, ensureRootAdmin } from '../lib/auth.js';
 import { createApp } from '../server.js';
-import { nairobiDate, slotProblem } from '../lib/logic.js';
+import { nairobiDate, slotProblem, loadOrder } from '../lib/logic.js';
 
 let server, base, db;
 before(async () => {
@@ -816,4 +816,86 @@ test('a receipt gets its own number on the first print and keeps it', async () =
   assert.equal((await print(owner, d)).data.receipt.number, 'RCT-00003');
   assert.equal((await print(await customer('0711000804', 'Cara'), c)).status, 403);
   assert.equal((await print(browser(), c)).status, 401);
+});
+
+test('the owner lowers the final price; only the owner sees by how much, and the Money page follows', async () => {
+  const owner = await staffLogin('owner', 'Owner-pass-123'), jane = await staffLogin();
+  const phone = '0711000901', c = await customer(phone, 'Mzee');
+  const make = async () => (await owner('/api/staff/orders', { method: 'POST', body: { name: 'Mzee', phone, service: 'delivery', location: 'Roysambu', deliveryFee: 100, discount: 50, items: { [priceId('Basket')]: 1 } } })).data.number;
+  const set = (b, n, price) => b(`/api/owner/orders/${n}/final-price`, { method: 'PUT', body: { price } });
+  const pay = (b, n, amount) => b(`/api/staff/orders/${n}/payments`, { method: 'POST', body: { amount, method: 'cash' } });
+  const get = async (b, n) => (await b(`/api/staff/orders/${n}`)).data.order;
+  const money = async () => (await owner('/api/owner/money')).data;
+  const start = await money();
+  const n = await make(); // 600 + 100 - 50 = 650
+
+  for (const b of [jane, c, browser()]) assert.ok([401, 403].includes((await set(b, n, 500)).status));
+  for (const bad of ['', 0, -5, 651, 'x']) assert.equal((await set(owner, n, bad)).status, 400, String(bad));
+  assert.equal((await set(owner, n, 500)).status, 200);
+  const mine = await get(owner, n);
+  assert.deepEqual([mine.total, mine.balance, mine.lowered.from, mine.lowered.by, mine.lowered.who], [500, 500, 650, 150, 'Robert']);
+  assert.equal(mine.lines[0].price, 600);
+  assert.equal((await money()).owingTotal, start.owingTotal + 500);
+
+  // Nobody else is sent the old total, the reduction, or prices that would add up to it. Receipts neither, whoever prints.
+  const seen = [await get(jane, n), (await jane('/api/staff/orders?q=' + n)).data.orders[0], (await c(`/api/my/orders/${n}`)).data.order,
+    (await c('/api/my/orders')).data.active.find((o) => o.number === n), (await browser()('/api/track', { method: 'POST', body: { number: n, phone } })).data.order,
+    (await jane('/api/staff/pickups?all=1')).data.collect.find((o) => o.number === n),
+    (await owner(`/api/staff/orders/${n}/receipt`, { method: 'POST' })).data.order];
+  for (const o of seen) {
+    assert.equal(o.total, 500);
+    assert.doesNotMatch(JSON.stringify(o), /lowered|returned|"price"|:(600|650|150|100|50)\b/);
+  }
+
+  // A page opened before the change can't record the old amount.
+  assert.match((await pay(jane, n, 650)).data.error, /Only KSh 500/);
+  assert.equal((await pay(jane, n, 500)).data.order.balance, 0);
+  assert.ok(!(await jane('/api/staff/orders?filter=unpaid')).data.orders.some((o) => o.number === n));
+  assert.equal((await money()).today, start.today + 500);
+
+  // Lowered after paying: the difference comes off the day, graph, method, person and expenses-page totals.
+  const p = await make();
+  await pay(jane, p, 400); await pay(jane, p, 250);
+  const full = await money();
+  await set(owner, p, 380);
+  const low = await money();
+  const jt = (d) => d.byPerson.find((x) => x.name === 'Jane').total;
+  for (const f of [(d) => d.today, (d) => d.month, (d) => d.monthCash, (d) => d.profit, (d) => d.days.at(-1).total, jt, (d) => d.payments.reduce((a, x) => a + x.amount, 0)])
+    assert.equal(f(full) - f(low), 270);
+  assert.equal(low.days.at(-1).total, low.today);
+  assert.equal(low.owingTotal, full.owingTotal);
+  assert.equal((await owner('/api/owner/expenses')).data.takings, low.month);
+  assert.deepEqual((await get(owner, p)).payments.map((x) => [x.amount, x.returned]), [[380, 20], [0, 250]]);
+  assert.deepEqual((await get(jane, p)).payments.map((x) => x.amount), [380]);
+
+  // Undo brings everything back.
+  assert.equal((await owner(`/api/owner/orders/${p}/final-price`, { method: 'DELETE' })).data.order.total, 650);
+  assert.equal((await money()).today, full.today);
+  assert.equal((await get(jane, p)).lines[0].price, 600);
+
+  // Saving other details keeps the final price; changing the bill removes it.
+  const edit = (b, extra) => b(`/api/staff/orders/${n}`, { method: 'PUT', body: { name: 'Mzee', service: 'delivery', location: 'Kasarani', deliveryFee: 100, discount: 50, items: { [priceId('Basket')]: 1 }, ...extra } });
+  assert.deepEqual((await edit(jane, { notes: 'gate 4' })).data, { number: n });
+  assert.equal((await get(owner, n)).total, 500);
+  assert.equal((await edit(owner, { items: { [priceId('Basket')]: 2 } })).data.finalRemoved, true);
+  assert.equal((await get(owner, n)).total, 1250);
+});
+
+test('a database from before final prices is upgraded without losing records', async () => {
+  const { mkdtempSync, rmSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const dir = mkdtempSync(join((await import('node:os')).tmpdir(), 'laundry-')), file = join(dir, 'old.db');
+  try {
+    let old = openDb(file);
+    old.exec(`INSERT INTO customers (id, name, phone) VALUES (1, 'A', '0711000999');
+      INSERT INTO orders (id, number, customer_id, service, status, created_at, updated_at) VALUES (1, '010127-01', 1, 'drop', 'in_queue', '2027-01-01', '2027-01-01');
+      INSERT INTO order_lines (order_id, name, unit, price, qty) VALUES (1, 'Basket', 'each', 600, 1);
+      INSERT INTO payments (order_id, amount, method, received_at) VALUES (1, 250, 'cash', '2027-01-01T09:00:00Z');
+      ALTER TABLE orders DROP COLUMN final_price; ALTER TABLE orders DROP COLUMN final_at; ALTER TABLE payments DROP COLUMN returned;`);
+    old.close();
+    old = openDb(file);
+    const o = loadOrder(old, 'o.id = 1');
+    assert.deepEqual([o.total, o.paid, o.balance, o.lowered], [600, 250, 350, undefined]);
+    old.close();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

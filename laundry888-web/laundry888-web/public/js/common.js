@@ -168,12 +168,13 @@ export function stepsHtml(order) {
 }
 
 export function summaryHtml(o) {
-  const row = (a, b, cls = '') => `<tr><td${cls}>${a}</td><td style="text-align:right"${cls}>${b}</td></tr>`;
+  const row = (a, b, cls = '') => `<tr><td${cls}>${a}</td><td style="text-align:right;white-space:nowrap"${cls}>${b}</td></tr>`;
   return `<table><tbody>
-    ${o.lines.map((l) => row(esc(lineText(l)), ksh(l.amount))).join('')}
+    ${o.lines.map((l) => row(esc(lineText(l)), l.amount == null ? '' : ksh(l.amount))).join('')}
     ${o.deliveryFee ? row('Delivery', ksh(o.deliveryFee)) : ''}
     ${o.discount ? row(`Discount${o.offerTitle ? ' (' + esc(o.offerTitle) + ')' : ''}`, '−' + ksh(o.discount)) : ''}
-    ${row('<b>Total</b>', `<b>${ksh(o.total)}</b>`)}
+    ${o.lowered ? row('Normal total', ksh(o.lowered.from)) + row('Lowered by', '−' + ksh(o.lowered.by)) : ''}
+    ${row(o.lowered ? '<b>Final price</b>' : '<b>Total</b>', `<b>${ksh(o.total)}</b>`)}
     ${row('Paid', ksh(o.paid))}
     ${o.balance ? row('<span class="owe">Balance</span>', `<span class="owe">${ksh(o.balance)}</span>`) : row('<span class="paid">Paid in full</span>', '')}
   </tbody></table>`;

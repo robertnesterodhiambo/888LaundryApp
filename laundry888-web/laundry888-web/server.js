@@ -9,7 +9,7 @@ import { startBackups } from './lib/backup.js';
 import {
   BUSINESS, normalizePhone, validPhone, nairobiDate, nowIso, STATUSES, CLOSED,
   COUNTED_FIRST_SQL, liveOffers, publicOffer, offerIsLive, discountFor, loadOrder, loadOrders, customerView, employeeView, CUSTOMER_CAN_CHANGE,
-  createOrder, updateOrder, setStatus, EXPENSE_CATEGORIES, PIECES, readPieces, savePieces, cleanCode, findMpesaCode, listView, BALANCE_SQL, priceOrder, workStarted, sameItems, flowOf, slotProblem, deliversTooEarly, HOURS, HOURS_TEXT, nairobiNowLocal, deleteOrder, LIVE_PAYMENT, issueReceipt,
+  createOrder, updateOrder, setStatus, EXPENSE_CATEGORIES, PIECES, readPieces, savePieces, cleanCode, findMpesaCode, listView, BALANCE_SQL, priceOrder, workStarted, sameItems, flowOf, slotProblem, deliversTooEarly, HOURS, HOURS_TEXT, nairobiNowLocal, deleteOrder, LIVE_PAYMENT, issueReceipt, setFinalPrice, billFor,
 } from './lib/logic.js';
 import {
   hashPassword, checkPassword, passwordProblem, startSession, endSession, loadUser, isStaff,
@@ -419,7 +419,8 @@ export function createApp(db) {
       if (offer) d.discount = discountFor(offer, subtotalOf(d.quantities));
     }
     updateOrder(db, o, d);
-    res.json({ number: o.number });
+    const finalRemoved = isOwner(req) && !!o.lowered && !loadOrder(db, 'o.id = ?', o.id).lowered;
+    res.json({ number: o.number, ...(finalRemoved ? { finalRemoved } : {}) });
   });
 
   const BILL_LOCKED = 'This order is already priced. Only the owner can change the bill.';
@@ -512,6 +513,8 @@ export function createApp(db) {
     if (o.status === 'cancelled') throw new Bad('This order was cancelled. Ask the owner.', 'amount');
     const amount = money(req.body.amount, 'amount', { required: true });
     if (amount <= 0) throw new Bad('Enter an amount above zero.', 'amount');
+    // The price may have been lowered while this page was open, so the old amount must not go through.
+    if (o.lowered && amount > o.balance) throw new Bad(o.balance ? `Only KSh ${o.balance.toLocaleString('en-KE')} is left to pay on this order.` : 'This order is already paid in full.', 'amount');
     const method = req.body.method === 'cash' ? 'cash' : 'mpesa';
     const code = method === 'mpesa' ? checkMpesa(String(req.body.code ?? '').slice(0, 400), 'code') : '';
     db.prepare('INSERT INTO payments (order_id, amount, method, code, received_at, recorded_by) VALUES (?, ?, ?, ?, ?, ?)')
@@ -523,7 +526,7 @@ export function createApp(db) {
   staff.post('/orders/:number/receipt', (req, res) => {
     const o = loadOrder(db, 'o.number = ?', req.params.number);
     if (!o || notForEmployee(req, o)) return res.status(404).json({ error: 'Order not found.' });
-    res.json({ receipt: issueReceipt(db, o.id), order: shown(req, o) });
+    res.json({ receipt: issueReceipt(db, o.id), order: billFor(o) });
   });
 
   staff.get('/pickups', (req, res) => {
@@ -548,6 +551,26 @@ export function createApp(db) {
     deleteOrder(db, o.id, req.user.id);
     res.json({ ok: true });
   });
+  // ---- final price agreed with a customer who bargained ----
+  owner.put('/orders/:number/final-price', (req, res) => {
+    const o = loadOrder(db, 'o.number = ?', req.params.number);
+    if (!o) return res.status(404).json({ error: 'Order not found.' });
+    if (!o.lines.length) throw new Bad('Weigh and price this order first.', 'finalPrice');
+    if (o.status === 'cancelled') throw new Bad('This order was cancelled.', 'finalPrice');
+    const normal = o.lowered ? o.lowered.from : o.total;
+    const price = money(req.body.price, 'finalPrice', { required: true });
+    if (price <= 0) throw new Bad('Enter an amount above zero.', 'finalPrice');
+    if (price > normal) throw new Bad(`The final price can't be more than the normal total of KSh ${normal.toLocaleString('en-KE')}. To charge more, edit the order.`, 'finalPrice');
+    setFinalPrice(db, o, price === normal ? null : price, req.user.id);
+    res.json({ order: loadOrder(db, 'o.id = ?', o.id) });
+  });
+  owner.delete('/orders/:number/final-price', (req, res) => {
+    const o = loadOrder(db, 'o.number = ?', req.params.number);
+    if (!o) return res.status(404).json({ error: 'Order not found.' });
+    if (o.lowered) setFinalPrice(db, o, null, req.user.id);
+    res.json({ order: loadOrder(db, 'o.id = ?', o.id) });
+  });
+
   // The owner also has to enter the Root_Admin login, which opens the archive on that login for a few minutes.
   owner.post('/deleted/unlock', async (req, res) => {
     if (!db.prepare('SELECT 1 FROM super_admins').get())
@@ -578,7 +601,7 @@ export function createApp(db) {
     const today = nairobiDate();
     const month = today.slice(0, 7);
     const local = "date(p.received_at, '+3 hours')";
-    const sum = (w, ...a) => db.prepare(`SELECT COALESCE(SUM(amount),0) s FROM payments p WHERE ${w} AND ${LIVE_PAYMENT}`).get(...a).s;
+    const sum = (w, ...a) => db.prepare(`SELECT COALESCE(SUM(p.amount - p.returned),0) s FROM payments p WHERE ${w} AND ${LIVE_PAYMENT}`).get(...a).s;
     const days = [];
     for (let i = 13; i >= 0; i--) {
       const d = nairobiDate(Date.now() - i * 86400e3);
@@ -586,7 +609,7 @@ export function createApp(db) {
     }
     const owing = loadOrders(db, `o.status <> 'cancelled' AND ${BALANCE_SQL} > 0`, [], `${BALANCE_SQL} DESC`, 300);
     const show = req.query.show === 'month' ? 'month' : 'today';
-    const payments = db.prepare(`SELECT p.amount, p.method, p.code, p.received_at AS at, o.number, c.name AS customer, u.name AS by
+    const payments = db.prepare(`SELECT p.amount - p.returned AS amount, p.returned, p.method, p.code, p.received_at AS at, o.number, c.name AS customer, u.name AS by
       FROM payments p JOIN orders o ON o.id = p.order_id JOIN customers c ON c.id = o.customer_id LEFT JOIN users u ON u.id = p.recorded_by
       WHERE ${show === 'today' ? `${local} = ?` : `substr(${local},1,7) = ?`} AND ${LIVE_PAYMENT} ORDER BY p.received_at DESC`).all(show === 'today' ? today : month);
     const spent = (w, ...a) => db.prepare(`SELECT COALESCE(SUM(amount),0) s FROM expenses WHERE ${w}`).get(...a).s;
@@ -601,8 +624,8 @@ export function createApp(db) {
       days, owing: owing.map((o) => ({ number: o.number, customer: o.customer.name, status: o.statusLabel, balance: o.balance })),
       owingTotal: db.prepare(`SELECT COALESCE(SUM(b), 0) t FROM (SELECT ${BALANCE_SQL} AS b FROM orders o WHERE o.status <> 'cancelled' AND o.deleted_at IS NULL) WHERE b > 0`).get().t,
       payments, show,
-      byPerson: db.prepare(`SELECT COALESCE(u.name, '—') AS name, COUNT(*) AS n, SUM(p.amount) AS total,
-          SUM(CASE WHEN p.method = 'mpesa' THEN p.amount ELSE 0 END) AS mpesa, SUM(CASE WHEN p.method = 'cash' THEN p.amount ELSE 0 END) AS cash
+      byPerson: db.prepare(`SELECT COALESCE(u.name, '—') AS name, COUNT(*) AS n, SUM(p.amount - p.returned) AS total,
+          SUM(CASE WHEN p.method = 'mpesa' THEN p.amount - p.returned ELSE 0 END) AS mpesa, SUM(CASE WHEN p.method = 'cash' THEN p.amount - p.returned ELSE 0 END) AS cash
         FROM payments p LEFT JOIN users u ON u.id = p.recorded_by
         WHERE ${show === 'today' ? `${local} = ?` : `substr(${local},1,7) = ?`} AND ${LIVE_PAYMENT} GROUP BY p.recorded_by ORDER BY total DESC`).all(show === 'today' ? today : month),
     });
@@ -668,7 +691,7 @@ export function createApp(db) {
     const rows = db.prepare(`SELECT e.*, u.name AS by FROM expenses e LEFT JOIN users u ON u.id = e.recorded_by
       WHERE substr(e.spent_on,1,7) = ? ORDER BY e.spent_on DESC, e.id DESC`).all(month);
     const byCategory = db.prepare(`SELECT category, SUM(amount) total FROM expenses WHERE substr(spent_on,1,7) = ? GROUP BY category ORDER BY total DESC`).all(month);
-    const takings = db.prepare(`SELECT COALESCE(SUM(amount),0) s FROM payments p WHERE substr(date(p.received_at,'+3 hours'),1,7) = ? AND ${LIVE_PAYMENT}`).get(month).s;
+    const takings = db.prepare(`SELECT COALESCE(SUM(p.amount - p.returned),0) s FROM payments p WHERE substr(date(p.received_at,'+3 hours'),1,7) = ? AND ${LIVE_PAYMENT}`).get(month).s;
     const total = rows.reduce((a, r) => a + r.amount, 0);
     res.json({
       month, categories: EXPENSE_CATEGORIES, total, takings, profit: takings - total, byCategory,

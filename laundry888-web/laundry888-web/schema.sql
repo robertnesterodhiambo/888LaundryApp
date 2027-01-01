@@ -90,7 +90,10 @@ CREATE TABLE IF NOT EXISTS orders (
   deleted_at   TEXT,                                 -- set = deleted by the owner: archived, shown only under Deleted orders
   deleted_by   INTEGER REFERENCES users(id) ON DELETE SET NULL,
   receipt_no   INTEGER,                              -- 1, 2, 3...: given when a receipt is first printed, never changed or reused
-  receipt_at   TEXT                                  -- when that first receipt was printed
+  receipt_at   TEXT,                                 -- when that first receipt was printed
+  final_price  INTEGER,                              -- lower total the owner agreed with the customer; NULL = the normal bill
+  final_by     INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  final_at     TEXT
 );
 CREATE INDEX IF NOT EXISTS orders_status ON orders(status);
 CREATE INDEX IF NOT EXISTS orders_customer ON orders(customer_id);
@@ -109,6 +112,7 @@ CREATE TABLE IF NOT EXISTS payments (
   id          INTEGER PRIMARY KEY,
   order_id    INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
   amount      INTEGER NOT NULL CHECK (amount > 0),
+  returned    INTEGER NOT NULL DEFAULT 0,            -- part given back when the owner agreed a final price below what was paid
   method      TEXT    NOT NULL CHECK (method IN ('mpesa', 'cash')),
   code        TEXT    NOT NULL DEFAULT '',
   received_at TEXT    NOT NULL,
