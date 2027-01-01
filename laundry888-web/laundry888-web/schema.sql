@@ -128,7 +128,8 @@ CREATE TABLE IF NOT EXISTS piece_counts (
   order_id   INTEGER PRIMARY KEY REFERENCES orders(id) ON DELETE CASCADE,
   counts     TEXT    NOT NULL,
   counted_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
-  counted_at TEXT    NOT NULL
+  counted_at TEXT    NOT NULL,                       -- when the count was last saved
+  first_counted_at TEXT                              -- when it was first counted; correcting a count doesn't change it
 );
 
 -- Lets a guest who just booked create an account and keep that booking.

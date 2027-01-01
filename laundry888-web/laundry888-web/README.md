@@ -23,7 +23,7 @@ A web app for the laundry. Customers log in to book pickups and follow their ord
 - **Fair limits:** guest bookings are limited per phone number (6 a day), not per internet address, so customers sharing mobile data aren't blocked.
 
 **Employees** (staff login)
-- See **only orders that aren't delivered yet**: In progress, New bookings and Ready. Finished orders disappear from their view.
+- See **only orders that aren't delivered yet**: In progress, New bookings and Ready. Finished orders disappear from their view. **In progress** lists the first order counted at the top, the order clothes go on the line; correcting a count keeps its place, and orders not counted yet are at the bottom.
 - Move orders through the steps ("Mark as …", undo, jump to a step), and see pickups and deliveries for the day.
 - **Clothes count:** on each order, note how many pieces came in: shirts and tops, trousers and bottoms, socks (pairs), odd socks, towels, bedding, curtains, duvets, mats, shoes (pairs), bags and carpets. The app saves who counted and when. Customers see the count in their account and on the Track page, and it prints on the receipt. The order list shows "Not counted yet" until it's done.
 - **Payments:** they see each order's bill and balance, open the **Unpaid** list (including delivered orders that still owe), print receipts and record M-Pesa or cash payments. Each payment is saved with their name as "Confirmed by" and they can't change or delete it.

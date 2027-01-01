@@ -8,7 +8,7 @@ import { openDb, seedPrices } from './lib/db.js';
 import { startBackups } from './lib/backup.js';
 import {
   BUSINESS, normalizePhone, validPhone, nairobiDate, nowIso, STATUSES, CLOSED,
-  liveOffers, publicOffer, offerIsLive, discountFor, loadOrder, loadOrders, customerView, employeeView, CUSTOMER_CAN_CHANGE,
+  COUNTED_FIRST_SQL, liveOffers, publicOffer, offerIsLive, discountFor, loadOrder, loadOrders, customerView, employeeView, CUSTOMER_CAN_CHANGE,
   createOrder, updateOrder, setStatus, EXPENSE_CATEGORIES, PIECES, readPieces, savePieces, cleanCode, findMpesaCode, listView, BALANCE_SQL, priceOrder, workStarted, sameItems, flowOf, slotProblem, HOURS, HOURS_TEXT, nairobiNowLocal,
 } from './lib/logic.js';
 import {
@@ -318,8 +318,8 @@ export function createApp(db) {
     if (f === 'done') where.push(`o.status IN ('completed','cancelled')`);
     // Unpaid and finished are found by the database, so these lists stay fast after years of orders.
     if (f === 'unpaid') where.push(`o.status <> 'cancelled' AND ${BALANCE_SQL} > 0`);
-    const orders = loadOrders(db, where.join(' AND ') || '1=1', args,
-      f === 'done' ? 'o.updated_at DESC' : 'o.created_at ASC', f === 'done' || f === 'unpaid' ? 200 : 500);
+    const order = f === 'done' ? 'o.updated_at DESC' : f === 'active' && !isOwner(req) ? COUNTED_FIRST_SQL : 'o.created_at ASC';
+    const orders = loadOrders(db, where.join(' AND ') || '1=1', args, order, f === 'done' || f === 'unpaid' ? 200 : 500);
     const count = (w) => db.prepare(`SELECT COUNT(*) n FROM orders WHERE ${w}`).get().n;
     res.json({
       orders: orders.map((o) => listView(shown(req, o))),
