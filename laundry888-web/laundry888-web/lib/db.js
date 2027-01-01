@@ -34,6 +34,11 @@ function migrate(db) {
   if (!ocols.includes('priced_at')) db.exec('ALTER TABLE orders ADD COLUMN priced_at TEXT');
   const pcols = db.prepare('PRAGMA table_info(piece_counts)').all().map((c) => c.name);
   if (!pcols.includes('first_counted_at')) db.exec('ALTER TABLE piece_counts ADD COLUMN first_counted_at TEXT');
+  if (!ocols.includes('deleted_at')) db.exec('ALTER TABLE orders ADD COLUMN deleted_at TEXT');
+  if (!ocols.includes('deleted_by')) db.exec('ALTER TABLE orders ADD COLUMN deleted_by INTEGER REFERENCES users(id) ON DELETE SET NULL');
+  db.exec('CREATE INDEX IF NOT EXISTS orders_deleted ON orders(deleted_at) WHERE deleted_at IS NOT NULL');
+  const scols = db.prepare('PRAGMA table_info(sessions)').all().map((c) => c.name);
+  if (!scols.includes('archive_until')) db.exec('ALTER TABLE sessions ADD COLUMN archive_until TEXT');
 }
 
 export function seedPrices(db) {

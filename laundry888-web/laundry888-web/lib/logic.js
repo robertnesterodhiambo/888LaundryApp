@@ -87,17 +87,19 @@ export function lineAmount(l) {
 }
 
 const ORDER_SELECT = `SELECT o.*, c.name AS customer_name, c.phone AS customer_phone, c.code AS customer_code, c.location AS customer_location,
-      c.user_id AS customer_user_id, f.title AS offer_title
-    FROM orders o JOIN customers c ON c.id = o.customer_id LEFT JOIN offers f ON f.id = o.offer_id`;
+      c.user_id AS customer_user_id, f.title AS offer_title, x.name AS deleted_by_name
+    FROM orders o JOIN customers c ON c.id = o.customer_id LEFT JOIN offers f ON f.id = o.offer_id
+      LEFT JOIN users x ON x.id = o.deleted_by`;
+// Deleted orders stay in the database but are left out of everything except the Deleted orders page.
 
 /** Load an order with its lines, payments and history, and add totals and the step timeline. */
 export function loadOrder(db, where, ...args) {
-  const o = db.prepare(`${ORDER_SELECT} WHERE ${where}`).get(...args);
+  const o = db.prepare(`${ORDER_SELECT} WHERE o.deleted_at IS NULL AND (${where})`).get(...args);
   return o ? decorateAll(db, [o])[0] : null;
 }
 /** Load many orders. limit keeps big lists (finished orders) short. */
-export function loadOrders(db, where = '1=1', args = [], order = 'o.created_at ASC', limit = 0) {
-  const rows = db.prepare(`${ORDER_SELECT} WHERE ${where} ORDER BY ${order}${limit ? ' LIMIT ' + Number(limit) : ''}`).all(...args);
+export function loadOrders(db, where = '1=1', args = [], order = 'o.created_at ASC', limit = 0, deleted = false) {
+  const rows = db.prepare(`${ORDER_SELECT} WHERE o.deleted_at IS ${deleted ? 'NOT NULL' : 'NULL'} AND (${where}) ORDER BY ${order}${limit ? ' LIMIT ' + Number(limit) : ''}`).all(...args);
   return decorateAll(db, rows);
 }
 
@@ -147,6 +149,7 @@ function decorate(o, lines, payments, events, pieces) {
     // Priced by the shop, or work has started. Items a customer typed while booking online are only an estimate.
     billLocked: lines.length > 0 && (o.source === 'staff' || !!o.priced_at || workStarted(o.service, o.status)),
     pieces,
+    ...(o.deleted_at ? { deletedAt: o.deleted_at, deletedBy: o.deleted_by_name || '' } : {}),
   };
 }
 
@@ -322,6 +325,13 @@ export function setStatus(db, order, status, userId) {
     if (order.lines.length && (workStarted(order.service, status) || workStarted(order.service, order.status))) lockBill(db, order.id);
   });
 }
+
+/** Archives an order: it leaves every normal list and total, and its lines, payments and history are kept. */
+export function deleteOrder(db, orderId, userId) {
+  db.prepare('UPDATE orders SET deleted_at = ?, deleted_by = ? WHERE id = ? AND deleted_at IS NULL').run(nowIso(), userId, orderId);
+}
+/** SQL: this payment (p) belongs to an order that hasn't been deleted. */
+export const LIVE_PAYMENT = 'NOT EXISTS (SELECT 1 FROM orders d WHERE d.id = p.order_id AND d.deleted_at IS NOT NULL)';
 
 /** What an employee may see about an order: the work, not the money. */
 /** What an employee sees of an order: everything needed to do the work and collect payment. */

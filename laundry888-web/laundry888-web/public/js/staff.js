@@ -46,7 +46,7 @@ const view = $('#view');
 // ---------- menus: side menu on computers, tab bar on phones ----------
 const MENU = [
   ['orders', 'Orders', 'list'], ['pickups', 'Pickups', 'truck'],
-  ...(owner ? [['money', 'Money', 'wallet'], ['expenses', 'Expenses', 'receipt'], ['customers', 'Customers', 'users'], ['prices', 'Prices', 'tag'], ['offers', 'Offers', 'sparkle'], ['team', 'Staff', 'settings']] : []),
+  ...(owner ? [['money', 'Money', 'wallet'], ['expenses', 'Expenses', 'receipt'], ['customers', 'Customers', 'users'], ['prices', 'Prices', 'tag'], ['offers', 'Offers', 'sparkle'], ['team', 'Staff', 'settings'], ['deleted', 'Deleted orders', 'trash']] : []),
 ];
 let closeMore = () => {}; // closes the phone menu if it is open
 if (me.user && me.user.role !== 'customer') {
@@ -79,7 +79,7 @@ const head = (title, sub = '', actions = '', crumb = '') => `${crumb}<div class=
 const routes = {
   orders: ordersView, order: orderView, new: () => orderFormView(null), edit: orderFormView,
   pickups: pickupsView, money: ownerOnly(moneyView), expenses: ownerOnly(expensesView), customers: ownerOnly(customersView),
-  prices: ownerOnly(pricesView), offers: ownerOnly(offersView), team: ownerOnly(teamView),
+  prices: ownerOnly(pricesView), offers: ownerOnly(offersView), team: ownerOnly(teamView), deleted: ownerOnly(deletedView),
 };
 function ownerOnly(fn) {
   return (...a) => (owner ? fn(...a) : (view.innerHTML = '<p class="msg">Only the owner can open this page.</p>'));
@@ -211,6 +211,9 @@ async function orderView(number) {
           </div><p><button class="btn pri">Save payment</button></p></form>` : ''}
         ${bills && o.payments.length ? `<div class="card" style="margin-top:14px"><h3>Payments</h3><table class="small"><tbody>${o.payments.map((p) =>
           `<tr><td>${esc(fmtTime(p.at))}<br><span class="muted">${p.method === 'mpesa' ? 'M-Pesa' : 'Cash'} ${esc(p.code)}</span></td><td class="num"><b>${ksh(p.amount)}</b><br><span class="small muted">Confirmed by ${esc(p.by || '—')}</span></td></tr>`).join('')}</tbody></table></div>` : ''}
+        ${owner ? `<div class="card" style="margin-top:14px"><h3>Delete this order</h3>
+          <p class="small muted" style="margin:0 0 12px">It leaves every list, and the customer no longer sees it. A copy is kept under Deleted orders.${o.paid ? ` <b>The ${ksh(o.paid)} paid on it also leaves the Money totals.</b>` : ''}</p>
+          <button class="btn sm danger" type="button" id="del-order">Hold to delete order</button></div>` : ''}
       </aside>
     </div>`;
   const status = async (body) => {
@@ -254,6 +257,11 @@ async function orderView(number) {
       toast(`Count saved: ${pieceTotal(count)} pieces.`); orderView(number);
     } catch (err) { showErrors(count, err); }
   });
+  const del = $('#del-order');
+  if (del) holdToConfirm(del, async () => {
+    try { await api('/owner/orders/' + encodeURIComponent(o.number), { method: 'DELETE' }); toast(`Order ${o.number} deleted.`); location.hash = 'orders'; }
+    catch (e) { toast(e.message); }
+  }, 'Keep holding to delete');
   $('#print')?.addEventListener('click', () => { $('#receipt').innerHTML = receiptHtml(o); window.print(); });
   const pay = $('#pay');
   if (pay) mpesaBox(pay.code, pay.amount);
@@ -690,6 +698,62 @@ async function teamView() {
     try { await api('/owner/staff/' + rf.dataset.id, { method: 'PUT', body: { password: rf.password.value } }); toast('Password changed. They need to log in again.'); rf.hidden = true; }
     catch (err) { showErrors(rf, err); }
   });
+}
+
+// ---------------- owner: deleted orders (behind the Root_Admin login) ----------------
+let delQ = '', lockTimer = null;
+async function deletedView(number) {
+  let d;
+  try { d = await api(number ? '/owner/deleted/' + encodeURIComponent(number) : '/owner/deleted?q=' + encodeURIComponent(delQ)); } catch (e) {
+    if (e.status !== 423) throw e;
+    return deletedLogin(number);
+  }
+  // When the time is up, hide what is on the screen too.
+  clearTimeout(lockTimer);
+  lockTimer = setTimeout(() => { if (/^#deleted/.test(location.hash)) route(); }, Math.max(0, new Date(d.until) - Date.now()) + 1000);
+  if (number) return deletedOrder(d.order);
+  view.innerHTML = `${head('Deleted orders', 'Kept for your records. They are not in any other list or total.', `<button class="btn sm" type="button" id="lock">${icon('shield')} Lock</button>`)}
+    <form id="dq" class="tabs"><div class="search" style="flex:1 1 220px">${icon('search')}<input type="search" name="q" value="${esc(delQ)}" placeholder="Name, code, phone or order number" aria-label="Search deleted orders"></div><button class="btn">Search</button></form>
+    ${d.orders.length ? `<div class="card flush"><div class="scroll"><table class="stack"><thead><tr><th>Order</th><th>Customer</th><th>Was at</th><th>Bill</th><th>Deleted</th></tr></thead><tbody>${d.orders.map((o) =>
+      `<tr><td><a href="#deleted/${encodeURIComponent(o.number)}">${esc(o.number)}</a></td><td><b>${esc(o.customer.name)}</b><br><span class="small muted">${esc(o.customer.phone)}</span></td><td>${pill(o)}</td>
+       <td>${ksh(o.total)}<br><span class="small muted">Paid ${ksh(o.paid)}</span></td><td>${esc(fmtTime(o.deletedAt))}<br><span class="small muted">by ${esc(o.deletedBy || '—')}</span></td></tr>`).join('')}</tbody></table></div></div>`
+      : emptyHtml(delQ ? 'No deleted orders match your search.' : 'No deleted orders.', 'trash')}`;
+  $('#dq').addEventListener('submit', (e) => { e.preventDefault(); delQ = e.target.q.value.trim(); deletedView(); });
+  $('#lock').addEventListener('click', async () => {
+    try { await api('/owner/deleted/lock', { method: 'POST' }); delQ = ''; location.hash = 'orders'; } catch (e) { toast(e.message); }
+  });
+}
+function deletedLogin(number) {
+  view.innerHTML = `${head('Deleted orders', 'Enter the Root_Admin login to open them. They lock again after 15 minutes.')}
+    <form id="dl" class="card" style="max-width:420px" novalidate autocomplete="off">
+      <p class="msg form-msg" hidden></p>
+      <label>Username<input name="username" autocomplete="off" autocapitalize="none" spellcheck="false"></label>
+      <label>Password<input name="password" type="password" autocomplete="new-password"></label>
+      <p style="margin:16px 0 0"><button class="btn pri">Open deleted orders</button></p>
+    </form>`;
+  const f = $('#dl');
+  f.username.focus();
+  f.addEventListener('submit', async (e) => {
+    e.preventDefault(); clearErrors(f);
+    try { await api('/owner/deleted/unlock', { method: 'POST', body: { username: f.username.value, password: f.password.value } }); await deletedView(number); }
+    catch (err) { showErrors(f, err); f.password.value = ''; }
+  });
+}
+function deletedOrder(o) {
+  const row = (a, b) => (b ? `<tr><td class="muted">${a}</td><td>${b}</td></tr>` : '');
+  view.innerHTML = `${head(esc(o.customer.name), `Order ${esc(o.number)} · ${o.service === 'delivery' ? 'Pickup and delivery' : 'Drop-off'}`, pill(o), `<a class="crumb" href="#deleted">${icon('back')} Deleted orders</a>`)}
+    <p class="msg">Deleted ${esc(fmtTime(o.deletedAt))} by ${esc(o.deletedBy || '—')}. This is a record only and can't be changed.</p>
+    <div class="two">
+      <section class="card"><h2>Details</h2><table class="small"><tbody>
+        ${row('Phone', esc(o.customer.phone))}${row('Code', esc(o.customer.code))}${row('Location', esc(o.location))}${row('Received', esc(fmtTime(o.createdAt)))}
+        ${row('Pickup', esc(fmtLocal(o.pickupAt)))}${row('Delivery', esc(fmtLocal(o.deliverAt)))}${row('Notes', esc(o.notes))}</tbody></table>
+        ${o.pieces ? `<h3 style="margin-top:22px">Clothes count (${o.pieces.total})</h3>${piecesChipsHtml(o.pieces)}` : ''}
+        <h3 style="margin-top:22px">History</h3><table class="small"><tbody>${o.history.map((h) => `<tr><td>${esc(fmtTime(h.at))}</td><td>${esc(h.label)}</td><td class="muted">${esc(h.by || '—')}</td></tr>`).join('')}</tbody></table>
+      </section>
+      <aside><div class="card"><h3>Bill</h3>${o.lines.length ? summaryHtml(o) : '<p class="muted" style="margin:0">It was never priced.</p>'}</div>
+        ${o.payments.length ? `<div class="card" style="margin-top:14px"><h3>Payments</h3><table class="small"><tbody>${o.payments.map((p) =>
+          `<tr><td>${esc(fmtTime(p.at))}<br><span class="muted">${p.method === 'mpesa' ? 'M-Pesa' : 'Cash'} ${esc(p.code)}</span></td><td class="num"><b>${ksh(p.amount)}</b><br><span class="small muted">Confirmed by ${esc(p.by || '—')}</span></td></tr>`).join('')}</tbody></table></div>` : ''}
+      </aside></div>`;
 }
 
 // Start once everything above is defined.

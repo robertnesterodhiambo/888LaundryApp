@@ -9,12 +9,12 @@ import { startBackups } from './lib/backup.js';
 import {
   BUSINESS, normalizePhone, validPhone, nairobiDate, nowIso, STATUSES, CLOSED,
   COUNTED_FIRST_SQL, liveOffers, publicOffer, offerIsLive, discountFor, loadOrder, loadOrders, customerView, employeeView, CUSTOMER_CAN_CHANGE,
-  createOrder, updateOrder, setStatus, EXPENSE_CATEGORIES, PIECES, readPieces, savePieces, cleanCode, findMpesaCode, listView, BALANCE_SQL, priceOrder, workStarted, sameItems, flowOf, slotProblem, HOURS, HOURS_TEXT, nairobiNowLocal,
+  createOrder, updateOrder, setStatus, EXPENSE_CATEGORIES, PIECES, readPieces, savePieces, cleanCode, findMpesaCode, listView, BALANCE_SQL, priceOrder, workStarted, sameItems, flowOf, slotProblem, HOURS, HOURS_TEXT, nairobiNowLocal, deleteOrder, LIVE_PAYMENT,
 } from './lib/logic.js';
 import {
   hashPassword, checkPassword, passwordProblem, startSession, endSession, loadUser, isStaff,
   requireCustomer, requireStaff, requireOwner, sameOriginOnly, tooManyTries, noteFail, clearFails,
-  parseCookies, hashToken, tempPassword,
+  parseCookies, hashToken, tempPassword, ROOT_ADMIN, ensureRootAdmin, openArchive, closeArchive, requireArchive,
 } from './lib/auth.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -131,7 +131,7 @@ export function createApp(db) {
       db.prepare('UPDATE customers SET user_id = ?, name = ?, location = CASE WHEN ? <> \'\' THEN ? ELSE location END, wants_offers = ? WHERE id = ?')
         .run(userId, name, location, location, req.body.wantsOffers ? 1 : 0, claimed.id);
       db.prepare('DELETE FROM claims WHERE customer_id = ?').run(claimed.id);
-      kept = db.prepare('SELECT COUNT(*) n FROM orders WHERE customer_id = ?').get(claimed.id).n;
+      kept = db.prepare('SELECT COUNT(*) n FROM orders WHERE customer_id = ? AND deleted_at IS NULL').get(claimed.id).n;
     } else {
       db.prepare('INSERT INTO customers (user_id, name, phone, location, wants_offers) VALUES (?, ?, ?, ?, ?)')
         .run(userId, name, phone, location, req.body.wantsOffers ? 1 : 0);
@@ -320,7 +320,7 @@ export function createApp(db) {
     if (f === 'unpaid') where.push(`o.status <> 'cancelled' AND ${BALANCE_SQL} > 0`);
     const order = f === 'done' ? 'o.updated_at DESC' : f === 'active' && !isOwner(req) ? COUNTED_FIRST_SQL : 'o.created_at ASC';
     const orders = loadOrders(db, where.join(' AND ') || '1=1', args, order, f === 'done' || f === 'unpaid' ? 200 : 500);
-    const count = (w) => db.prepare(`SELECT COUNT(*) n FROM orders WHERE ${w}`).get().n;
+    const count = (w) => db.prepare(`SELECT COUNT(*) n FROM orders WHERE deleted_at IS NULL AND ${w}`).get().n;
     res.json({
       orders: orders.map((o) => listView(shown(req, o))),
       counts: { active: count(`status NOT IN ('completed','cancelled')`), pending: count(`status = 'pending'`), ready: count(`status = 'ready'`) },
@@ -424,7 +424,7 @@ export function createApp(db) {
     if (!String(raw ?? '').trim()) throw new Bad('Add the M-Pesa code so the payment can be checked.', field);
     const code = findMpesaCode(raw);
     if (!code) throw new Bad('That is not an M-Pesa code. It has 10 capital letters and numbers, like ULJ9T6KXUO.', field);
-    if (db.prepare('SELECT 1 FROM payments WHERE code = ?').get(code)) throw new Bad(`The M-Pesa code ${code} has already been recorded. Check it isn't the same payment twice.`, field);
+    if (db.prepare(`SELECT 1 FROM payments p WHERE p.code = ? AND ${LIVE_PAYMENT}`).get(code)) throw new Bad(`The M-Pesa code ${code} has already been recorded. Check it isn't the same payment twice.`, field);
     return code;
   }
 
@@ -529,11 +529,44 @@ export function createApp(db) {
   const owner = express.Router();
   api.use('/owner', requireOwner, owner);
 
+  // ---- deleting orders, and the archive of deleted orders ----
+  owner.delete('/orders/:number', (req, res) => {
+    const o = loadOrder(db, 'o.number = ?', req.params.number);
+    if (!o) return res.status(404).json({ error: 'Order not found.' });
+    deleteOrder(db, o.id, req.user.id);
+    res.json({ ok: true });
+  });
+  // The owner also has to enter the Root_Admin login, which opens the archive on that login for a few minutes.
+  owner.post('/deleted/unlock', async (req, res) => {
+    if (!db.prepare('SELECT 1 FROM super_admins').get())
+      return res.status(400).json({ error: `${ROOT_ADMIN} is not set up on this computer yet. Add ROOT_ADMIN_PASSWORD to the .env file and restart the app.` });
+    const key = 'archive:' + req.user.id;
+    if (tooManyTries(key, 5)) return res.status(429).json({ error: 'Too many tries. Wait 15 minutes and try again.' });
+    noteFail(key); // counted before the check, so many guesses sent at once can't slip past the limit
+    if (!await openArchive(db, req.user, text(req.body.username, 60), String(req.body.password ?? '')))
+      return res.status(400).json({ error: 'Wrong username or password.' });
+    clearFails(key);
+    res.json({ ok: true });
+  });
+  owner.post('/deleted/lock', (req, res) => { closeArchive(db, req.user); res.json({ ok: true }); });
+  owner.get('/deleted', requireArchive, (req, res) => {
+    const q = `%${text(req.query.q, 60)}%`;
+    res.json({
+      until: req.user.archive_until,
+      orders: loadOrders(db, 'o.number LIKE ? OR c.name LIKE ? OR c.phone LIKE ? OR c.code LIKE ?', [q, q, q, q], 'o.deleted_at DESC', 200, true).map(listView),
+    });
+  });
+  owner.get('/deleted/:number', requireArchive, (req, res) => {
+    const [o] = loadOrders(db, 'o.number = ?', [req.params.number], 'o.id', 1, true);
+    if (!o) return res.status(404).json({ error: 'Order not found.' });
+    res.json({ until: req.user.archive_until, order: o });
+  });
+
   owner.get('/money', (req, res) => {
     const today = nairobiDate();
     const month = today.slice(0, 7);
     const local = "date(p.received_at, '+3 hours')";
-    const sum = (w, ...a) => db.prepare(`SELECT COALESCE(SUM(amount),0) s FROM payments p WHERE ${w}`).get(...a).s;
+    const sum = (w, ...a) => db.prepare(`SELECT COALESCE(SUM(amount),0) s FROM payments p WHERE ${w} AND ${LIVE_PAYMENT}`).get(...a).s;
     const days = [];
     for (let i = 13; i >= 0; i--) {
       const d = nairobiDate(Date.now() - i * 86400e3);
@@ -543,7 +576,7 @@ export function createApp(db) {
     const show = req.query.show === 'month' ? 'month' : 'today';
     const payments = db.prepare(`SELECT p.amount, p.method, p.code, p.received_at AS at, o.number, c.name AS customer, u.name AS by
       FROM payments p JOIN orders o ON o.id = p.order_id JOIN customers c ON c.id = o.customer_id LEFT JOIN users u ON u.id = p.recorded_by
-      WHERE ${show === 'today' ? `${local} = ?` : `substr(${local},1,7) = ?`} ORDER BY p.received_at DESC`).all(show === 'today' ? today : month);
+      WHERE ${show === 'today' ? `${local} = ?` : `substr(${local},1,7) = ?`} AND ${LIVE_PAYMENT} ORDER BY p.received_at DESC`).all(show === 'today' ? today : month);
     const spent = (w, ...a) => db.prepare(`SELECT COALESCE(SUM(amount),0) s FROM expenses WHERE ${w}`).get(...a).s;
     const monthIn = sum(`substr(${local},1,7) = ?`, month);
     const monthOut = spent('substr(spent_on,1,7) = ?', month);
@@ -554,12 +587,12 @@ export function createApp(db) {
       monthMpesa: sum(`substr(${local},1,7) = ? AND method = 'mpesa'`, month),
       monthCash: sum(`substr(${local},1,7) = ? AND method = 'cash'`, month),
       days, owing: owing.map((o) => ({ number: o.number, customer: o.customer.name, status: o.statusLabel, balance: o.balance })),
-      owingTotal: db.prepare(`SELECT COALESCE(SUM(b), 0) t FROM (SELECT ${BALANCE_SQL} AS b FROM orders o WHERE o.status <> 'cancelled') WHERE b > 0`).get().t,
+      owingTotal: db.prepare(`SELECT COALESCE(SUM(b), 0) t FROM (SELECT ${BALANCE_SQL} AS b FROM orders o WHERE o.status <> 'cancelled' AND o.deleted_at IS NULL) WHERE b > 0`).get().t,
       payments, show,
       byPerson: db.prepare(`SELECT COALESCE(u.name, '—') AS name, COUNT(*) AS n, SUM(p.amount) AS total,
           SUM(CASE WHEN p.method = 'mpesa' THEN p.amount ELSE 0 END) AS mpesa, SUM(CASE WHEN p.method = 'cash' THEN p.amount ELSE 0 END) AS cash
         FROM payments p LEFT JOIN users u ON u.id = p.recorded_by
-        WHERE ${show === 'today' ? `${local} = ?` : `substr(${local},1,7) = ?`} GROUP BY p.recorded_by ORDER BY total DESC`).all(show === 'today' ? today : month),
+        WHERE ${show === 'today' ? `${local} = ?` : `substr(${local},1,7) = ?`} AND ${LIVE_PAYMENT} GROUP BY p.recorded_by ORDER BY total DESC`).all(show === 'today' ? today : month),
     });
   });
 
@@ -569,7 +602,7 @@ export function createApp(db) {
     if (req.query.offers === '1') where.push('c.wants_offers = 1');
     if (q) { where.push('(c.name LIKE ? OR c.phone LIKE ? OR c.code LIKE ?)'); args.push(`%${q}%`, `%${q}%`, `%${q}%`); }
     const rows = db.prepare(`SELECT c.id, c.name, c.phone, c.code, c.location, c.wants_offers, c.user_id IS NOT NULL AS has_account,
-        (SELECT COUNT(*) FROM orders o WHERE o.customer_id = c.id) AS orders
+        (SELECT COUNT(*) FROM orders o WHERE o.customer_id = c.id AND o.deleted_at IS NULL) AS orders
       FROM customers c WHERE ${where.join(' AND ')} ORDER BY c.name LIMIT 500`).all(...args);
     res.json({
       customers: rows.map((r) => ({ id: r.id, name: r.name, phone: r.phone, code: r.code, location: r.location, wantsOffers: !!r.wants_offers, hasAccount: !!r.has_account, orders: r.orders })),
@@ -623,7 +656,7 @@ export function createApp(db) {
     const rows = db.prepare(`SELECT e.*, u.name AS by FROM expenses e LEFT JOIN users u ON u.id = e.recorded_by
       WHERE substr(e.spent_on,1,7) = ? ORDER BY e.spent_on DESC, e.id DESC`).all(month);
     const byCategory = db.prepare(`SELECT category, SUM(amount) total FROM expenses WHERE substr(spent_on,1,7) = ? GROUP BY category ORDER BY total DESC`).all(month);
-    const takings = db.prepare(`SELECT COALESCE(SUM(amount),0) s FROM payments WHERE substr(date(received_at,'+3 hours'),1,7) = ?`).get(month).s;
+    const takings = db.prepare(`SELECT COALESCE(SUM(amount),0) s FROM payments p WHERE substr(date(p.received_at,'+3 hours'),1,7) = ? AND ${LIVE_PAYMENT}`).get(month).s;
     const total = rows.reduce((a, r) => a + r.amount, 0);
     res.json({
       month, categories: EXPENSE_CATEGORIES, total, takings, profit: takings - total, byCategory,
@@ -680,7 +713,7 @@ export function createApp(db) {
   });
 
   owner.get('/offers', (req, res) => {
-    const used = db.prepare('SELECT COUNT(*) n FROM orders WHERE offer_id = ?');
+    const used = db.prepare('SELECT COUNT(*) n FROM orders WHERE offer_id = ? AND deleted_at IS NULL');
     res.json({ offers: db.prepare('SELECT * FROM offers ORDER BY created_at DESC').all().map((o) => ({
       ...publicOffer(o), kind: o.kind, value: o.value, minTotal: o.min_total, startsOn: o.starts_on, active: !!o.active,
       live: offerIsLive(o), used: used.get(o.id).n })) });
@@ -774,10 +807,12 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const db = openDb(dbFile);
   seedPrices(db);
   startBackups(db, dbFile);
+  const rootAdmin = await ensureRootAdmin(db);
   const hasOwner = db.prepare("SELECT 1 FROM users WHERE role = 'owner'").get();
   const port = Number(process.env.PORT) || 3000;
   createApp(db).listen(port, () => {
     console.log(`${BUSINESS.name} is running: http://localhost:${port}`);
     if (!hasOwner) console.log('No owner login yet. Stop the server and run: npm run setup');
+    if (!rootAdmin) console.log(`Deleted orders can't be opened yet: add ROOT_ADMIN_PASSWORD to the .env file and restart.`);
   });
 }
