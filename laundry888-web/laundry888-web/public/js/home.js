@@ -1,4 +1,5 @@
 import { $, api, esc, ksh, session, showErrors, clearErrors, estimate, itemRowsHtml, readItems, slotsFor, firstOpenDay, timeLabel, lastBooking } from './common.js';
+import { kiloSliders, withProgress, heartHtml } from './motion.js';
 
 const offerCard = (o) => `<div class="offer"><b>${esc(o.title)}</b><div>${esc(o.summary)}</div>
   ${o.description ? `<p class="small">${esc(o.description)}</p>` : ''}
@@ -47,7 +48,8 @@ else {
   form.pickupTime.addEventListener('focus', fillTimes);
   fillTimes();
   setInterval(fillTimes, 60_000);
-  $('#items').innerHTML = itemRowsHtml(pub.prices);
+  $('#items').innerHTML = itemRowsHtml(pub.prices, {}, true, true);
+  kiloSliders($('#items'));
   const upd = () => {
     estimate(form, $('#lines'), $('#tot'));
     if (form.weighLater.checked) {
@@ -62,14 +64,13 @@ else {
     e.preventDefault();
     clearErrors(form);
     const btn = form.querySelector('button[type=submit]');
-    btn.disabled = true;
     const body = {
       location: form.location.value, pickupDate: form.pickupDate.value, pickupTime: form.pickupTime.value,
       notes: form.notes.value, offerCode: form.offerCode.value, items: readItems(form), weighLater: form.weighLater.checked,
       ...(guest ? { name: form.name.value, phone: form.phone.value } : {}),
     };
     try {
-      const r = await api(guest ? '/book' : '/my/orders', { method: 'POST', body });
+      const r = await withProgress(btn, () => api(guest ? '/book' : '/my/orders', { method: 'POST', body }));
       if (!guest) { location.href = '/account?booked=' + encodeURIComponent(r.number); return; }
       lastBooking.save({ number: r.number, phone: r.phone, name: r.name });
       form.hidden = true;
@@ -77,7 +78,7 @@ else {
       done.hidden = false;
       done.innerHTML = `<div class="two" style="align-items:start">
         <div class="card" style="padding:26px">
-          <span class="pill st-ready">Booking received</span>
+          <span style="display:flex;align-items:center;gap:10px">${heartHtml()}<span class="pill st-ready">Booking received</span></span>
           <h3 style="margin-top:14px">Your order number is <span style="color:var(--acc)">${esc(r.number)}</span></h3>
           <p class="muted">Write it down. We'll confirm your pickup time soon.
           To see where your laundry is, open <a href="/track">Track an order</a> and enter this number with your phone number.</p>
@@ -90,7 +91,7 @@ else {
       done.scrollIntoView({ behavior: 'smooth', block: 'start' });
     } catch (err) {
       showErrors(form, err);
-    } finally { btn.disabled = false; }
+    }
   });
 }
 if (location.hash === '#book') $('#book').scrollIntoView();

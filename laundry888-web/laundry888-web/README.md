@@ -111,7 +111,7 @@ schema.sql           the database tables
 scripts/setup.js     npm run setup: creates the owner login
 public/              the pages: index, login, signup, account, track, staff
 public/css/style.css the 888 colours and layout
-public/js/           the page scripts (common.js is shared)
+public/js/           the page scripts (common.js is shared, motion.js holds the transitions)
 tests/api.test.js    automatic checks (npm test)
 data/laundry.db      the database (created on first run, never saved to Git)
 ```
