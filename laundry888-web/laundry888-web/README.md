@@ -79,6 +79,7 @@ It handles well over 1,000 page loads a second. Logins check passwords on a back
 - **Automatic backups:** while the app runs, it saves a full copy once a day to `data/backups/` and keeps the last 14 days. Those copies are on the same computer, so also copy the `backups` folder to Google Drive or a flash disk every week. If the computer dies, that copy is your business.
 - **Never copy or replace `laundry.db` by itself while the app is running.** Recent records can still be in `laundry.db-wal` next to it. Use the files in `data/backups/`.
 - The database is not saved to Git, because it holds customers' phone numbers and orders.
+- **Daily copy in Google Drive:** the script in `scripts/google-drive-backup/` runs in the owner's Google account, fetches a full copy every evening and keeps the last 60. Google emails the owner if a copy fails. It needs the same secret here (`BACKUP_TOKEN`) and in the script.
 - **To restore:** stop the app, replace `data/laundry.db` with a backup file (renamed to `laundry.db`), delete `laundry.db-wal` and `laundry.db-shm` if they are there, and start it again.
 - You can open it with the free **DB Browser for SQLite** to look at tables or export to Excel. Don't edit orders there while the app is running.
 - Money is stored in whole shillings. Times are saved in UTC and shown in Nairobi time.
@@ -93,6 +94,7 @@ Optional environment variables (set them before `npm start`):
 | `DB_FILE` | Path of the database file | `data/laundry.db` |
 | `BUSINESS_NAME`, `BUSINESS_PHONE`, `BUSINESS_LOCATION` | Shown on some pages and the receipt | 888 Laundry Mart, 0769404327, Zimmerman, Nairobi |
 | `ROOT_ADMIN_PASSWORD` | Password of the Root_Admin login that opens Deleted orders | none, so Deleted orders can't be opened |
+| `BACKUP_TOKEN` | Secret of at least 32 characters that lets the Google Drive script fetch a daily copy | none, so nothing can fetch it |
 | `COOKIE_SECURE` | Set to `1` when the site runs on https | off |
 
 `npm start` also reads them from a file named `.env` next to `server.js`, one `NAME=value` per line. That file is never saved to Git.

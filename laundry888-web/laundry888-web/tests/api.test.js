@@ -899,3 +899,33 @@ test('a database from before final prices is upgraded without losing records', a
     old.close();
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('the daily copy needs the exact backup token, and is a complete database', async () => {
+  const { mkdtempSync, rmSync, writeFileSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const { DatabaseSync } = await import('node:sqlite');
+  const token = 'test-backup-token-0123456789-abcdef';
+  const ask = (sent) => fetch(base + '/api/backup', { headers: sent ? { 'X-Backup-Token': sent } : {} });
+  const dir = mkdtempSync(join((await import('node:os')).tmpdir(), 'laundry-'));
+  try {
+    delete process.env.BACKUP_TOKEN;
+    assert.equal((await ask(token)).status, 404);
+    process.env.BACKUP_TOKEN = 'short';
+    assert.equal((await ask('short')).status, 404);
+    process.env.BACKUP_TOKEN = token;
+    assert.equal((await ask()).status, 404);
+    assert.equal((await ask(token + 'x')).status, 404);
+    const owner = browser();
+    await owner('/api/login', { method: 'POST', body: { username: 'owner', password: 'Owner-pass-123' } });
+    assert.equal((await owner('/api/backup')).status, 404);
+    const res = await ask(token);
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get('cache-control'), /no-store/);
+    writeFileSync(join(dir, 'copy.db'), Buffer.from(await res.arrayBuffer()));
+    const copy = new DatabaseSync(join(dir, 'copy.db'));
+    const count = (d, table) => d.prepare(`SELECT count(*) AS n FROM ${table}`).get().n;
+    assert.equal(copy.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
+    for (const table of ['orders', 'customers', 'payments', 'users']) assert.equal(count(copy, table), count(db, table));
+    copy.close();
+  } finally { delete process.env.BACKUP_TOKEN; rmSync(dir, { recursive: true, force: true }); }
+});
