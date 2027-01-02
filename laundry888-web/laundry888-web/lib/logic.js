@@ -112,7 +112,7 @@ function decorateAll(db, rows) {
     const ids = rows.slice(i, i + 500).map((o) => o.id);
     const q = ids.map(() => '?').join(',');
     for (const [k, v] of byOrder(db.prepare(`SELECT * FROM order_lines WHERE order_id IN (${q}) ORDER BY id`).all(...ids))) lines.set(k, v);
-    for (const [k, v] of byOrder(db.prepare(`SELECT p.*, u.name AS by_name FROM payments p LEFT JOIN users u ON u.id = p.recorded_by
+    for (const [k, v] of byOrder(db.prepare(`SELECT p.*, u.name AS by_name, NOT ${NOT_FAKE} AS fake FROM payments p LEFT JOIN users u ON u.id = p.recorded_by
       WHERE p.order_id IN (${q}) ORDER BY p.received_at`).all(...ids))) payments.set(k, v);
     for (const [k, v] of byOrder(db.prepare(`SELECT e.*, u.name AS by_name, u.role AS by_role FROM status_events e
       LEFT JOIN users u ON u.id = e.by_user WHERE e.order_id IN (${q}) ORDER BY e.id`).all(...ids))) events.set(k, v);
@@ -126,7 +126,7 @@ function decorate(o, lines, payments, events, pieces) {
   const subtotal = lines.reduce((a, l) => a + lineAmount(l), 0);
   const normal = Math.max(0, subtotal + o.delivery_fee - o.discount);
   const total = o.final_price ?? normal;
-  const paid = payments.reduce((a, p) => a + p.amount - p.returned, 0);
+  const paid = payments.reduce((a, p) => a + (p.fake ? 0 : p.amount - p.returned), 0);
   const flow = flowOf(o.service);
   const cur = flow.indexOf(o.status);
   const times = {};
@@ -140,7 +140,7 @@ function decorate(o, lines, payments, events, pieces) {
     customer: { id: o.customer_id, name: o.customer_name, phone: o.customer_phone, code: o.customer_code, location: o.customer_location, hasAccount: o.customer_user_id != null },
     lines: lines.map((l) => ({ priceId: l.price_id, name: l.name, unit: l.unit, price: l.price, qty: l.qty, amount: lineAmount(l) })),
     payments: payments.map((p) => ({ amount: p.amount - p.returned, method: p.method, code: p.code, at: p.received_at, by: p.by_name,
-      ...(p.returned ? { returned: p.returned } : {}) })),
+      ...(p.returned ? { returned: p.returned } : {}), ...(p.fake ? { fake: true } : {}) })),
     history: events.map((e) => ({ status: e.status, label: labelFor(o.service, e.status), at: e.at,
       by: e.by_name ? (e.by_role === 'customer' ? 'Customer (online)' : e.by_name) : '' })),
     steps: o.status === 'cancelled' ? [] : flow.map((s, i) => ({ key: s, label: labelFor(o.service, s),
@@ -236,7 +236,7 @@ export function customerView(order) {
     statusLabel: customerLabel(o.service, o.status),
     steps: o.steps.map((st) => ({ ...st, label: customerLabel(o.service, st.key) })),
     canChange: o.service === 'delivery' && CUSTOMER_CAN_CHANGE.includes(o.status),
-    payments: payments.map(({ by, ...p }) => p),
+    payments: payments.filter((p) => !p.fake).map(({ by, ...p }) => p),
     pieces: pieces && { list: pieces.list, total: pieces.total, at: pieces.at },
   };
 }
@@ -340,9 +340,14 @@ export function setFinalPrice(db, order, price, userId) {
 function writeFinalPrice(db, orderId, price, userId) {
   db.prepare('UPDATE orders SET final_price = ?, final_by = ?, final_at = ? WHERE id = ?')
     .run(price, price == null ? null : userId, price == null ? null : nowIso(), orderId);
+  settleReturned(db, orderId);
+}
+/** Works out what was given back when a final price is below what was paid. Run again when a payment stops or starts counting. */
+export function settleReturned(db, orderId) {
   db.prepare('UPDATE payments SET returned = 0 WHERE order_id = ?').run(orderId);
+  const price = db.prepare('SELECT final_price FROM orders WHERE id = ?').get(orderId).final_price;
   if (price == null) return;
-  const payments = db.prepare('SELECT id, amount FROM payments WHERE order_id = ? ORDER BY received_at DESC, id DESC').all(orderId);
+  const payments = db.prepare(`SELECT id, amount FROM payments p WHERE order_id = ? AND ${NOT_FAKE} ORDER BY received_at DESC, id DESC`).all(orderId);
   let over = payments.reduce((a, p) => a + p.amount, 0) - price;
   for (const p of payments) {
     if (over <= 0) break;
@@ -383,7 +388,10 @@ export function deleteOrder(db, orderId, userId) {
   db.prepare('UPDATE orders SET deleted_at = ?, deleted_by = ? WHERE id = ? AND deleted_at IS NULL').run(nowIso(), userId, orderId);
 }
 /** SQL: this payment (p) belongs to an order that hasn't been deleted. */
-export const LIVE_PAYMENT = 'NOT EXISTS (SELECT 1 FROM orders d WHERE d.id = p.order_id AND d.deleted_at IS NOT NULL)';
+export const NOT_DELETED = 'NOT EXISTS (SELECT 1 FROM orders d WHERE d.id = p.order_id AND d.deleted_at IS NOT NULL)';
+/** A payment the owner marked fake under Check codes doesn't count anywhere until the owner changes the answer. */
+const NOT_FAKE = "NOT EXISTS (SELECT 1 FROM code_checks k WHERE k.payment_id = p.id AND k.result = 'fake')";
+export const LIVE_PAYMENT = `${NOT_DELETED} AND ${NOT_FAKE}`;
 
 /** What an employee sees of an order: everything needed to do the work and collect payment. */
 export function employeeView(o) {
@@ -454,18 +462,21 @@ export function listView(o) {
 
 /** SQL that works out an order's balance, so unpaid orders can be found without loading every order. */
 export const BALANCE_SQL = `(COALESCE(o.final_price, MAX(0, COALESCE((SELECT SUM(CAST(ROUND(l.price * l.qty) AS INTEGER)) FROM order_lines l WHERE l.order_id = o.id), 0)
-  + o.delivery_fee - o.discount)) - COALESCE((SELECT SUM(p.amount - p.returned) FROM payments p WHERE p.order_id = o.id), 0))`;
+  + o.delivery_fee - o.discount)) - COALESCE((SELECT SUM(p.amount - p.returned) FROM payments p WHERE p.order_id = o.id AND ${NOT_FAKE}), 0))`;
 
 // ---------- M-Pesa codes ----------
 // Safaricom codes look like ULJ9T6KXUO: 10 capital letters and numbers, starting with a letter.
 const MPESA_RE = /\b([A-Z][A-Z0-9]{9})\b/g;
 const looksLikeCode = (c) => /^[A-Z][A-Z0-9]{9}$/.test(c) && /\d/.test(c) && /[A-Z].*[A-Z]/.test(c);
 
+// I&M Bank's own reference looks like 1234ABCD5678. Customers who pay from I&M may give that one instead.
+const IM_REF = /^(?=(?:.*[A-Z]){2})\d{4}[A-Z0-9]{8}$/;
+
 /** Takes what staff typed or pasted (just the code, or the whole SMS) and returns the code, or '' if none. */
 export function findMpesaCode(raw) {
   const text = String(raw ?? '').toUpperCase().trim();
   const compact = text.replace(/\s+/g, '');
-  if (looksLikeCode(compact)) return compact;
+  if (looksLikeCode(compact) || IM_REF.test(compact)) return compact;
   for (const m of text.matchAll(MPESA_RE)) if (looksLikeCode(m[1])) return m[1];
   return '';
 }

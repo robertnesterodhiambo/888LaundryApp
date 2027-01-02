@@ -187,3 +187,31 @@ CREATE INDEX IF NOT EXISTS status_events_order ON status_events(order_id);
 CREATE INDEX IF NOT EXISTS orders_created      ON orders(created_at);
 CREATE INDEX IF NOT EXISTS orders_updated      ON orders(updated_at);
 CREATE INDEX IF NOT EXISTS sessions_user       ON sessions(user_id);
+
+-- The owner's M-PESA and I&M Bank money-in messages from 1 January 2027, to check payment codes against (owner only).
+CREATE TABLE IF NOT EXISTS bank_messages (
+  id          INTEGER PRIMARY KEY,
+  bank        TEXT    NOT NULL CHECK (bank IN ('mpesa', 'im')),
+  body        TEXT    NOT NULL,
+  kind        TEXT    NOT NULL,                      -- in, or reversal (money sent back)
+  amount      REAL,
+  sent_at     TEXT    NOT NULL,
+  added_at    TEXT    NOT NULL,
+  via         TEXT    NOT NULL,                      -- phone, file or paste
+  fingerprint TEXT    NOT NULL UNIQUE                -- bank, kind, amount and codes, so the same message is never kept twice
+);
+CREATE TABLE IF NOT EXISTS bank_codes (
+  message_id INTEGER NOT NULL REFERENCES bank_messages(id) ON DELETE CASCADE,
+  code       TEXT    NOT NULL,
+  PRIMARY KEY (code, message_id)
+);
+-- The owner's own answer on a flagged code. A payment marked fake isn't counted anywhere.
+-- status = what was flagged then; if that changes, a payment marked real is flagged again.
+CREATE TABLE IF NOT EXISTS code_checks (
+  payment_id INTEGER PRIMARY KEY REFERENCES payments(id) ON DELETE CASCADE,
+  result     TEXT    NOT NULL CHECK (result IN ('real', 'fake')),
+  status     TEXT    NOT NULL,
+  note       TEXT    NOT NULL DEFAULT '',
+  checked_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  at         TEXT    NOT NULL
+);

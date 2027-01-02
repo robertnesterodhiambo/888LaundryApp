@@ -482,3 +482,11 @@ input[type=checkbox]:focus-visible{outline:3px solid var(--acc);outline-offset:2
 @keyframes edge{from,85%{stroke:var(--ink)}}
 @keyframes beat{45%{transform:scale(1.16)}}
 #booked:not([hidden]){display:flex;align-items:center;gap:12px}
+
+/* check codes: the owner's M-PESA and I&M messages */
+.code{font-family:ui-monospace,Consolas,monospace;letter-spacing:.04em}
+.key{overflow-wrap:anywhere;user-select:all}
+.flagged{margin-top:12px}
+.bank-msg{padding:12px 0;border-top:1px solid var(--line)}
+.bank-msg p{margin:6px 0 0;overflow-wrap:anywhere;font-size:15px}
+.card>.bank-msg:first-child{border-top:0;padding-top:0}

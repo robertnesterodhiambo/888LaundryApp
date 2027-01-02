@@ -293,7 +293,7 @@ export function readMpesaSms(text) {
   for (const m of up.matchAll(/\b([A-Z][A-Z0-9]{9})\b/g)) {
     if (/\d/.test(m[1]) && /[A-Z].*[A-Z]/.test(m[1])) { code = m[1]; break; }
   }
-  const got = /received\s+Ksh\s?([\d,]+(?:\.\d{1,2})?)/i.exec(t);
+  const got = /received\s+(?:Ksh|KES)\s?([\d,]+(?:\.\d{1,2})?)/i.exec(t);
   return { code, amount: got ? Math.round(Number(got[1].replace(/,/g, ''))) : null, sender: (/from\s+([A-Za-z][A-Za-z ]+?)\s+(?:0\d|on\s)/i.exec(t) || [])[1]?.replace(/\s+/g, ' ') || '' };
 }
 /** Makes an M-Pesa code box accept a pasted SMS: keeps just the code and fills the amount box. */
@@ -311,4 +311,10 @@ export function mpesaBox(codeInput, amountInput) {
   codeInput.setAttribute('placeholder', 'e.g. ULJ9T6KXUO, or paste the M-Pesa message');
   codeInput.setAttribute('autocomplete', 'off');
   codeInput.setAttribute('spellcheck', 'false');
+}
+/** Cash has no code, so the M-Pesa code box shows only for M-Pesa. */
+export function cashHidesCode(method, codeInput) {
+  const fit = () => { const cash = method.value === 'cash'; codeInput.closest('label').hidden = cash; if (cash) codeInput.value = ''; };
+  method.addEventListener('change', fit);
+  fit();
 }

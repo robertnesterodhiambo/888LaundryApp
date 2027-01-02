@@ -4,15 +4,17 @@ import compression from 'compression';
 import { randomBytes } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { openDb, seedPrices } from './lib/db.js';
+import { openDb, seedPrices, tx } from './lib/db.js';
 import { mailerFromEnv } from './lib/mail.js';
 import { smsFromEnv, deliveryText, deliveryAddress, ownerText, addressParts } from './lib/sms.js';
 import { whatsappFromEnv, TEMPLATES } from './lib/whatsapp.js';
+import { saveBankMessage, splitPasted, checkedPayments, lookUpCode, listMessages, moneyUsed, newPhoneKey, phoneKeyOk } from './lib/bank.js';
+import { BANK_SINCE } from './public/js/bank-senders.js';
 import { startBackups, snapshot, backupAllowed } from './lib/backup.js';
 import {
   BUSINESS, normalizePhone, validPhone, nairobiDate, nowIso, STATUSES, CLOSED,
   COUNTED_FIRST_SQL, SPOTTED_FIRST_SQL, liveOffers, publicOffer, offerIsLive, discountFor, loadOrder, loadOrders, customerView, employeeView, CUSTOMER_CAN_CHANGE,
-  createOrder, updateOrder, setStatus, EXPENSE_CATEGORIES, PIECES, readPieces, savePieces, cleanCode, findMpesaCode, listView, BALANCE_SQL, priceOrder, workStarted, sameItems, flowOf, slotProblem, deliversTooEarly, HOURS, HOURS_TEXT, nairobiNowLocal, deleteOrder, LIVE_PAYMENT, issueReceipt, setFinalPrice, billFor,
+  createOrder, updateOrder, setStatus, EXPENSE_CATEGORIES, PIECES, readPieces, savePieces, cleanCode, findMpesaCode, listView, BALANCE_SQL, priceOrder, workStarted, sameItems, flowOf, slotProblem, deliversTooEarly, HOURS, HOURS_TEXT, nairobiNowLocal, deleteOrder, LIVE_PAYMENT, settleReturned, issueReceipt, setFinalPrice, billFor,
 } from './lib/logic.js';
 import {
   hashPassword, checkPassword, passwordProblem, startSession, endSession, loadUser, isStaff,
@@ -95,6 +97,18 @@ export function createApp(db, { sendMail = null, sendSms = null, whatsapp = null
     next();
   });
   app.use(loadUser(db));
+
+  // The owner's phone sends each M-PESA and I&M message here with its own key. The key can only add messages.
+  // Messages left out also get a normal answer, so the phone doesn't keep trying to send them.
+  app.post('/api/phone-messages', (req, res) => {
+    if (!phoneKeyOk(req.body?.key, setting('bank_phone_key'))) return res.status(401).json({ error: 'Wrong key.' });
+    const sender = text(req.body?.from, 40);
+    const result = tx(db, () => saveBankMessage(db, { sender, body: req.body?.text, stamp: req.body?.sentStamp, via: 'phone', imName: setting('bank_im_name') }));
+    saveSetting('bank_phone_last', nowIso());
+    if (result === 'sender' && /[a-z]/i.test(sender)) saveSetting('bank_ignored', sender); // helps the owner find the name I&M uses
+    res.json({ result });
+  });
+
   app.use('/api', sameOriginOnly);
 
   // Pages for staff need a staff login; others are public files.
@@ -639,7 +653,8 @@ export function createApp(db, { sendMail = null, sendSms = null, whatsapp = null
     if (!String(raw ?? '').trim()) throw new Bad('Add the M-Pesa code so the payment can be checked.', field);
     const code = findMpesaCode(raw);
     if (!code) throw new Bad('That is not an M-Pesa code. It has 10 capital letters and numbers, like ULJ9T6KXUO.', field);
-    if (db.prepare(`SELECT 1 FROM payments p WHERE p.code = ? AND ${LIVE_PAYMENT}`).get(code)) throw new Bad(`The M-Pesa code ${code} has already been recorded. Check it isn't the same payment twice.`, field);
+    const used = moneyUsed(db, code);
+    if (used) throw new Bad(`The M-Pesa code ${code} has already been recorded${used === code ? '' : ` as ${used}`}. Check it isn't the same payment twice.`, field);
     return code;
   }
 
@@ -752,7 +767,7 @@ export function createApp(db, { sendMail = null, sendSms = null, whatsapp = null
   staff.post('/orders/:number/receipt', (req, res) => {
     const o = loadOrder(db, 'o.number = ?', req.params.number);
     if (!o || notForEmployee(req, o)) return res.status(404).json({ error: 'Order not found.' });
-    res.json({ receipt: issueReceipt(db, o.id), order: billFor(o) });
+    res.json({ receipt: issueReceipt(db, o.id), order: billFor({ ...o, payments: o.payments.filter((p) => !p.fake) }) });
   });
 
   staff.get('/pickups', (req, res) => {
@@ -823,6 +838,92 @@ export function createApp(db, { sendMail = null, sendSms = null, whatsapp = null
     res.json({ until: req.user.archive_until, order: o });
   });
 
+  // ---- M-PESA and I&M messages, and checking codes against them ----
+  const codesDto = (q = '') => {
+    const payments = checkedPayments(db);
+    return {
+      payments: payments.filter((p) => p.toConfirm || p.answer),
+      legit: payments.filter((p) => !p.fake && (p.status === 'found' || p.answer)).length,
+      cash: db.prepare(`SELECT p.amount - p.returned AS amount, p.received_at AS at, o.number, c.name AS customer, u.name AS by FROM payments p
+        JOIN orders o ON o.id = p.order_id JOIN customers c ON c.id = o.customer_id LEFT JOIN users u ON u.id = p.recorded_by
+        WHERE p.method = 'cash' AND p.received_at >= ? AND ${LIVE_PAYMENT} ORDER BY p.received_at DESC LIMIT 50`).all(new Date(BANK_SINCE).toISOString()),
+      toConfirm: payments.filter((p) => p.toConfirm).length,
+      total: db.prepare('SELECT COUNT(*) n FROM bank_messages').get().n,
+      messages: listMessages(db, q),
+      phone: { on: !!setting('bank_phone_key'), last: setting('bank_phone_last'), ignored: setting('bank_ignored') },
+      imName: setting('bank_im_name'),
+    };
+  };
+  owner.get('/codes', (req, res) => res.json(codesDto(text(req.query.q, 60))));
+  owner.post('/codes/look-up', (req, res) => {
+    const found = lookUpCode(db, req.body.code);
+    if (!found) throw new Bad('There is no transaction code in that. An M-PESA code has 10 letters and numbers, like ULJ9T6KXUO.', 'code');
+    res.json(found);
+  });
+  const settleOrder = (paymentId) => { const p = db.prepare('SELECT order_id FROM payments WHERE id = ?').get(paymentId); if (p) settleReturned(db, p.order_id); };
+  owner.put('/codes/:id/answer', (req, res) => {
+    const p = checkedPayments(db).find((x) => x.id === Number(req.params.id));
+    if (!p) return res.status(404).json({ error: 'Payment not found.' });
+    if (!p.flag && !p.answer) throw new Bad('This code is no longer flagged.');
+    const result = req.body.result;
+    if (!['real', 'fake'].includes(result)) throw new Bad('Choose an answer.');
+    // A confirmed payment that was marked fake is checked again as if it never was, so remember what it will show then.
+    tx(db, () => {
+      db.prepare('DELETE FROM code_checks WHERE payment_id = ?').run(p.id);
+      const { status } = checkedPayments(db).find((x) => x.id === p.id);
+      db.prepare('INSERT INTO code_checks (payment_id, result, status, note, checked_by, at) VALUES (?, ?, ?, ?, ?, ?)')
+        .run(p.id, result, status, text(req.body.note), req.user.id, nowIso());
+      settleOrder(p.id);
+    });
+    res.json({ ok: true });
+  });
+  owner.delete('/codes/:id/answer', (req, res) => {
+    tx(db, () => {
+      db.prepare('DELETE FROM code_checks WHERE payment_id = ?').run(Number(req.params.id));
+      settleOrder(Number(req.params.id));
+    });
+    res.json({ ok: true });
+  });
+  /** Adds several messages and counts what happened to them. */
+  const addMessages = (list) => tx(db, () => {
+    const n = { saved: 0, known: 0, old: 0, notin: 0, sender: 0 };
+    for (const m of list) n[saveBankMessage(db, { ...m, imName: setting('bank_im_name') })]++;
+    return n;
+  });
+  owner.post('/bank-messages/paste', (req, res) => {
+    const bank = req.body.bank === 'im' ? 'im' : 'mpesa';
+    const day = dateOnly(req.body.day, 'day') || nairobiDate();
+    if (day > nairobiDate()) throw new Bad("The date can't be in the future.", 'day');
+    const list = splitPasted(bank, String(req.body.text ?? ''));
+    if (!list.length) throw new Bad('Paste at least one message.', 'text');
+    res.json(addMessages(list.map((body) => ({ sender: bank, body, day, via: 'paste' }))));
+  });
+  // From a phone backup file. The page reads the file and sends only these senders' messages.
+  owner.post('/bank-messages/file', (req, res) => {
+    const list = Array.isArray(req.body.messages) ? req.body.messages.slice(0, 200) : [];
+    res.json(addMessages(list.map((m) => ({ sender: m?.from, body: m?.text, stamp: m?.sentStamp, via: 'file' }))));
+  });
+  owner.delete('/bank-messages/:id', (req, res) => {
+    db.prepare('DELETE FROM bank_codes WHERE message_id = ?').run(Number(req.params.id));
+    const r = db.prepare('DELETE FROM bank_messages WHERE id = ?').run(Number(req.params.id));
+    if (!r.changes) return res.status(404).json({ error: 'Not found.' });
+    res.json({ ok: true });
+  });
+  owner.put('/bank-phone/im-name', (req, res) => {
+    const name = text(req.body.imName, 40);
+    if (name && !/[a-z]/i.test(name)) throw new Bad('Enter the name shown on the messages, not a phone number.', 'imName');
+    saveSetting('bank_im_name', name);
+    saveSetting('bank_ignored', '');
+    res.json({ ok: true });
+  });
+  owner.post('/bank-phone', (req, res) => { // a new key stops the old one
+    const { key, hash } = newPhoneKey();
+    saveSetting('bank_phone_key', hash);
+    saveSetting('bank_phone_last', '');
+    res.json({ key });
+  });
+  owner.delete('/bank-phone', (req, res) => { saveSetting('bank_phone_key', ''); res.json({ ok: true }); });
+
   owner.get('/money', (req, res) => {
     const today = nairobiDate();
     const month = today.slice(0, 7);
@@ -835,9 +936,11 @@ export function createApp(db, { sendMail = null, sendSms = null, whatsapp = null
     }
     const owing = loadOrders(db, `o.status <> 'cancelled' AND ${BALANCE_SQL} > 0`, [], `${BALANCE_SQL} DESC`, 300);
     const show = req.query.show === 'month' ? 'month' : 'today';
-    const payments = db.prepare(`SELECT p.amount - p.returned AS amount, p.returned, p.method, p.code, p.received_at AS at, o.number, c.name AS customer, u.name AS by
+    const payments = db.prepare(`SELECT p.id, p.amount - p.returned AS amount, p.returned, p.method, p.code, p.received_at AS at, o.number, c.name AS customer, u.name AS by
       FROM payments p JOIN orders o ON o.id = p.order_id JOIN customers c ON c.id = o.customer_id LEFT JOIN users u ON u.id = p.recorded_by
       WHERE ${show === 'today' ? `${local} = ?` : `substr(${local},1,7) = ?`} AND ${LIVE_PAYMENT} ORDER BY p.received_at DESC`).all(show === 'today' ? today : month);
+    const checks = new Map(checkedPayments(db).map((p) => [p.id, p]));
+    for (const p of payments) { const k = checks.get(p.id); if (k) p.check = { status: k.status, flag: k.flag, answer: k.answer?.result }; }
     const spent = (w, ...a) => db.prepare(`SELECT COALESCE(SUM(amount),0) s FROM expenses WHERE ${w}`).get(...a).s;
     const monthIn = sum(`substr(${local},1,7) = ?`, month);
     const monthOut = spent('substr(spent_on,1,7) = ?', month);
@@ -849,7 +952,7 @@ export function createApp(db, { sendMail = null, sendSms = null, whatsapp = null
       monthCash: sum(`substr(${local},1,7) = ? AND method = 'cash'`, month),
       days, owing: owing.map((o) => ({ number: o.number, customer: o.customer.name, status: o.statusLabel, balance: o.balance })),
       owingTotal: db.prepare(`SELECT COALESCE(SUM(b), 0) t FROM (SELECT ${BALANCE_SQL} AS b FROM orders o WHERE o.status <> 'cancelled' AND o.deleted_at IS NULL) WHERE b > 0`).get().t,
-      payments, show,
+      payments, show, codesToConfirm: [...checks.values()].filter((p) => p.toConfirm).length,
       byPerson: db.prepare(`SELECT COALESCE(u.name, '—') AS name, COUNT(*) AS n, SUM(p.amount - p.returned) AS total,
           SUM(CASE WHEN p.method = 'mpesa' THEN p.amount - p.returned ELSE 0 END) AS mpesa, SUM(CASE WHEN p.method = 'cash' THEN p.amount - p.returned ELSE 0 END) AS cash
         FROM payments p LEFT JOIN users u ON u.id = p.recorded_by
