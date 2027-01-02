@@ -4,6 +4,7 @@ import {
   showErrors, clearErrors, toast, estimate, itemRowsHtml, readItems, icon, logoHtml, logout, emptyHtml,
   pieceInputsHtml, readPieceInputs, pieceTotal, piecesChipsHtml, slotsFor, firstOpenDay, timeLabel, mpesaBox,
 } from './common.js';
+import { bankOf, BANK_SINCE } from './bank-senders.js';
 import { receiptHtml } from './receipt.js';
 import { glide, holdToConfirm, openMenu, skeleton, withProgress } from './motion.js';
 
@@ -52,7 +53,7 @@ const view = $('#view');
 // ---------- menus: side menu on computers, tab bar on phones ----------
 const MENU = [
   ['orders', 'Orders', 'list'], ['pickups', 'Pickups', 'truck'],
-  ...(owner ? [['money', 'Money', 'wallet'], ['expenses', 'Expenses', 'receipt'], ['customers', 'Customers', 'users'], ['prices', 'Prices', 'tag'], ['offers', 'Offers', 'sparkle'], ['team', 'Staff', 'settings'], ['texts', 'Order texts', 'phone'], ['deleted', 'Deleted orders', 'trash']] : []),
+  ...(owner ? [['money', 'Money', 'wallet'], ['codes', 'Check codes', 'shield'], ['expenses', 'Expenses', 'receipt'], ['customers', 'Customers', 'users'], ['prices', 'Prices', 'tag'], ['offers', 'Offers', 'sparkle'], ['team', 'Staff', 'settings'], ['texts', 'Order texts', 'phone'], ['deleted', 'Deleted orders', 'trash']] : []),
 ];
 let closeMore = () => {}; // closes the phone menu if it is open
 if (me.user && me.user.role !== 'customer') {
@@ -85,7 +86,7 @@ const head = (title, sub = '', actions = '', crumb = '') => `${crumb}<div class=
 const routes = {
   orders: ordersView, order: orderView, new: () => orderFormView(null), edit: orderFormView,
   pickups: pickupsView, money: ownerOnly(moneyView), expenses: ownerOnly(expensesView), customers: ownerOnly(customersView),
-  prices: ownerOnly(pricesView), offers: ownerOnly(offersView), team: ownerOnly(teamView), texts: ownerOnly(textsView), deleted: ownerOnly(deletedView),
+  prices: ownerOnly(pricesView), offers: ownerOnly(offersView), team: ownerOnly(teamView), texts: ownerOnly(textsView), codes: ownerOnly(() => codesView()), deleted: ownerOnly(deletedView),
 };
 function ownerOnly(fn) {
   return (...a) => (owner ? fn(...a) : (view.innerHTML = '<p class="msg">Only the owner can open this page.</p>'));
@@ -506,6 +507,8 @@ async function pickupsView() {
 
 // ---------------- owner: money ----------------
 let moneyShow = 'today';
+const codeCheck = (c) => (!c || c.status === 'waiting' ? '' : '<br>' + (c.status === 'found' ? '<span class="small paid">Found</span>' : c.answer === 'real' ? '<span class="small paid">You checked it</span>'
+  : `<a class="small owe" href="#codes">${c.answer ? 'You marked it fake' : esc(c.flag)}</a>`));
 async function moneyView() {
   const d = await api('/owner/money?show=' + moneyShow);
   const top = Math.max(1, ...d.days.map((x) => x.total));
@@ -517,6 +520,7 @@ async function moneyView() {
       <a class="kpi ${d.profit >= 0 ? 'ok' : 'bad'}" href="#expenses"><span class="ic">${icon('wallet')}</span><div><b>${ksh(d.profit)}</b><span>Profit this month</span></div></a>
       <a class="kpi warn" href="#money"><span class="ic">${icon('alert')}</span><div><b>${ksh(d.owingTotal)}</b><span>Still owed</span></div></a>
     </div>
+    ${d.codesToConfirm ? `<p class="notice">${icon('alert')}<span><a href="#codes"><b>${d.codesToConfirm} M-Pesa code${d.codesToConfirm === 1 ? '' : 's'} to confirm</b></a>, because of what your M-PESA and I&M messages say.</span></p>` : ''}
     <div class="two" style="grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr))">
       <section><h2>Last 14 days</h2><div class="bars">${d.days.map((x) =>
         `<div class="bar"><span>${esc(fmtDay(x.day))}</span><i style="width:${(x.total / top) * 100}%"></i><em>${ksh(x.total)}</em></div>`).join('')}</div></section>
@@ -525,12 +529,159 @@ async function moneyView() {
     <section><h2>Payments</h2>
       <div class="tabs"><div class="seg" id="mtabs"><a href="#money" data-s="today" data-k="today" aria-current="${moneyShow === 'today'}">Today</a><a href="#money" data-s="month" data-k="month" aria-current="${moneyShow === 'month'}">This month</a></div></div>
       ${d.payments.length ? `<div class="scroll"><table><thead><tr><th>Time</th><th>Order</th><th>Customer</th><th>Method</th><th>M-Pesa code</th><th class="num">Amount</th><th>Confirmed by</th></tr></thead><tbody>${d.payments.map((p) =>
-        `<tr><td>${esc(fmtTime(p.at))}</td><td><a href="#order/${encodeURIComponent(p.number)}">${esc(p.number)}</a></td><td>${esc(p.customer)}</td><td>${p.method === 'mpesa' ? 'M-Pesa' : 'Cash'}</td><td>${esc(p.code || '—')}</td><td class="num"><b>${ksh(p.amount)}</b>${p.returned ? `<br><span class="small muted">${ksh(p.returned)} given back</span>` : ''}</td><td>${esc(p.by || '—')}</td></tr>`).join('')}</tbody></table></div>` : emptyHtml('No payments recorded yet.', 'wallet')}
+        `<tr><td>${esc(fmtTime(p.at))}</td><td><a href="#order/${encodeURIComponent(p.number)}">${esc(p.number)}</a></td><td>${esc(p.customer)}</td><td>${p.method === 'mpesa' ? 'M-Pesa' : 'Cash'}</td><td>${esc(p.code || '—')}${codeCheck(p.check)}</td><td class="num"><b>${ksh(p.amount)}</b>${p.returned ? `<br><span class="small muted">${ksh(p.returned)} given back</span>` : ''}</td><td>${esc(p.by || '—')}</td></tr>`).join('')}</tbody></table></div>` : emptyHtml('No payments recorded yet.', 'wallet')}
       ${d.byPerson.length ? `<h3 style="margin-top:18px">Confirmed by each person (${moneyShow === 'today' ? 'today' : 'this month'})</h3><div class="scroll"><table><thead><tr><th>Person</th><th class="num">Payments</th><th class="num">M-Pesa</th><th class="num">Cash</th><th class="num">Total</th></tr></thead><tbody>${d.byPerson.map((b) =>
         `<tr><td><b>${esc(b.name)}</b></td><td class="num">${b.n}</td><td class="num">${ksh(b.mpesa)}</td><td class="num">${ksh(b.cash)}</td><td class="num"><b>${ksh(b.total)}</b></td></tr>`).join('')}</tbody></table></div>` : ''}
     </section>`;
   $$('[data-s]', view).forEach((a) => a.addEventListener('click', (e) => { e.preventDefault(); moneyShow = a.dataset.s; pickTab($('#mtabs'), 'money', moneyShow); moneyView(); }));
   glide($('#mtabs'), 'money');
+}
+
+// ---------------- owner: M-PESA and I&M messages, and checking codes against them ----------------
+const BANKS = { mpesa: 'M-PESA', im: 'I&M Bank' };
+const KINDS = { in: ['Received', 'st-ready'], reversal: ['Sent back', 'st-cancelled'] };
+const bankMessageHtml = (m, extra = '') => `<div class="bank-msg"><div><b>${esc(BANKS[m.bank])}</b> <span class="pill ${KINDS[m.kind][1]}">${KINDS[m.kind][0]}</span>
+  <span class="small muted">${esc(fmtTime(m.at))}${m.via === 'paste' ? ' · pasted by you' : ''}</span>${extra}</div><p>${esc(m.body)}</p></div>`;
+const FLAG_HELP = {
+  missing: 'None of your money-in messages has this code. It may be fake, typed wrongly, or the money went to another account.',
+  reversed: 'The money for this code was sent back.',
+  more: 'The customer overpaid, or the amount was recorded wrongly.',
+  less: 'The customer paid less than was recorded, or you agreed a lower price that is not on the order yet.',
+  over: 'The customer overpaid, or you agreed a higher price that is not on the order yet.',
+  twice: 'One payment is recorded twice.',
+};
+let codesQ = '';
+async function codesView(key = '') {
+  const d = await api('/owner/codes?q=' + encodeURIComponent(codesQ));
+  const todo = d.payments.filter((p) => p.toConfirm), answered = d.payments.filter((p) => p.answer);
+  const site = location.origin + '/api/phone-messages', template = `{"key":"${key}","from":"%from%","text":"%text%","sentStamp":%sentStamp%}`;
+  const pay = (p) => `<p style="margin:0"><b class="code">${esc(p.code)}</b> · <b>${ksh(p.amount)}</b> · <a href="#order/${encodeURIComponent(p.number)}">${esc(p.number)}</a> ${esc(p.customer)}<br>
+    <span class="small muted">Recorded ${esc(fmtTime(p.at))} by ${esc(p.by || '—')}${p.bill == null ? '' : ` · Bill ${ksh(p.bill)}${p.owes ? `, still owes ${ksh(p.owes)}` : ''}`}</span></p>`;
+  const codeDoubt = (p) => ['missing', 'reversed', 'twice'].includes(p.status);
+  view.innerHTML = `${head('Check codes', 'Codes recorded on orders, checked against your own M-PESA and I&M money-in messages from 1 January 2027. Only you can open this page.')}
+    <form id="look" class="card" novalidate style="margin-bottom:18px"><p class="msg form-msg" hidden></p>
+      <label>Check a code<input name="code" data-field="code" autocapitalize="characters" autocomplete="off" spellcheck="false" placeholder="Type a code, or paste the message the customer showed you"></label>
+      <button class="btn pri" style="margin-top:12px">${icon('shield')} Check</button><div id="look-out" role="status"></div></form>
+    <div class="kpis" style="grid-template-columns:repeat(3,minmax(0,1fr))">
+      <div class="kpi ${d.toConfirm ? 'bad' : ''}"><span class="ic">${icon('alert')}</span><div><b>${d.toConfirm}</b><span>To confirm</span></div></div>
+      <div class="kpi ok"><span class="ic">${icon('check')}</span><div><b>${d.found}</b><span>Payments found</span></div></div>
+      <div class="kpi"><span class="ic">${icon('phone')}</span><div><b>${d.total}</b><span>Messages</span></div></div></div>
+    <section><h2>To confirm (${todo.length})</h2>
+      ${!d.total ? '<p class="msg">No messages are in yet, so nothing is checked. Add them below.</p>' : todo.length ? todo.map((p) => `<form class="card flagged" data-id="${p.id}" novalidate>
+        <p class="msg form-msg" hidden></p>${pay(p)}<p style="margin:10px 0"><span class="pill st-cancelled">${esc(p.flag)}</span> ${FLAG_HELP[p.status]}</p>
+        ${p.messages.map((m) => bankMessageHtml(m)).join('')}
+        <label>Note (optional)<input name="note" maxlength="200" placeholder="For example: paid to my other number"></label>
+        <p class="row-btns" style="margin:12px 0 0"><button class="btn sm pri" value="real">${codeDoubt(p) ? 'I confirmed the money' : 'I checked it'}</button>${codeDoubt(p) ? '<button class="btn sm danger" value="fake">The code is fake</button>' : ''}</p></form>`).join('') : '<p class="msg">Nothing to confirm.</p>'}
+      ${answered.length ? `<details style="margin-top:12px"><summary>Already answered by you (${answered.length})</summary>${answered.map((p) => `<div class="card flagged">${pay(p)}
+        <p style="margin:10px 0 0"><span class="pill ${p.answer.result === 'real' ? 'st-ready' : 'st-cancelled'}">${p.answer.result === 'real' ? (codeDoubt(p) ? 'You confirmed the money' : 'You checked it') : 'You marked it fake'}</span> ${esc(p.flag)}${p.answer.note ? ' · ' + esc(p.answer.note) : ''}
+        <button class="btn sm" type="button" data-undo="${p.id}">Undo</button></p></div>`).join('')}</details>` : ''}</section>
+    <section><h2>Add messages</h2>
+      <div class="two" style="grid-template-columns:repeat(auto-fit,minmax(min(100%,380px),1fr))">
+      <div class="card"><h3>From your phone, by itself (Android)</h3>
+        <p class="small muted">${d.phone.on ? `Connected. ${d.phone.last ? `Last message came ${esc(fmtTime(d.phone.last))}.` : 'No message has come yet.'}` : 'Not connected.'}${d.phone.ignored ? ` Left out a message from "${esc(d.phone.ignored)}".` : ''}</p>
+        ${key ? `<div class="notice" style="display:block"><b>Copy these two into the app now.</b> The second holds your key and is shown only once.
+          <p class="small" style="margin:10px 0 4px">Address (URL)</p><code class="key">${esc(site)}</code> <button class="btn sm" type="button" data-copy="${esc(site)}">Copy</button>
+          <p class="small" style="margin:10px 0 4px">Message format (JSON)</p><code class="key">${esc(template)}</code> <button class="btn sm" type="button" data-copy="${esc(template)}">Copy</button></div>` : ''}
+        <details${key ? ' open' : ''}><summary>How to connect a Samsung phone</summary><ol class="small">
+          <li>Open this page on the phone that gets your M-PESA and I&amp;M messages.</li>
+          <li>In Settings, Security and privacy, switch <b>Auto Blocker</b> off while you install.</li>
+          <li>Install <a href="https://f-droid.org/en/packages/tech.bogomolov.incomingsmsgateway" target="_blank" rel="noopener">SMS to URL Forwarder</a> (press Download APK) and allow it to receive SMS. If the phone refuses, open Settings, Apps, the app, the three dots, <b>Allow restricted settings</b>, and try again. Then switch Auto Blocker back on.</li>
+          <li>Press <b>${d.phone.on ? 'Make a new key' : 'Make a key'}</b> below.</li>
+          <li>In the app add a rule: sender <b>MPESA</b>, then paste the address and the message format.</li>
+          <li>Add a second rule the same way for I&amp;M, with the sender name exactly as your phone shows it.</li>
+          <li>In Settings, Battery, Background usage limits, add the app to <b>Never sleeping apps</b>.</li></ol></details>
+        <p class="row-btns"><button class="btn sm pri" type="button" id="newkey">${d.phone.on ? 'Make a new key' : 'Make a key'}</button>${d.phone.on ? '<button class="btn sm danger" type="button" id="nokey">Hold to disconnect</button>' : ''}</p>
+        <form id="im" novalidate><p class="msg form-msg" hidden></p><label>Name on I&amp;M messages, if it isn't "I&amp;M Bank"<input name="imName" data-field="imName" value="${esc(d.imName)}"></label><button class="btn sm" style="margin-top:10px">Save name</button></form></div>
+      <div class="card"><h3>Paste messages</h3><form id="paste" novalidate><p class="msg form-msg" hidden></p>
+          <label>From<select name="bank"><option value="mpesa">M-PESA</option><option value="im">I&amp;M Bank</option></select></label>
+          <label>Date received (used only when the message has no date, like I&amp;M)<input type="date" name="day" data-field="day" min="2027-01-01" max="${nowLocal().slice(0, 10)}" value="${nowLocal().slice(0, 10)}"></label>
+          <label>Messages<textarea name="text" data-field="text" rows="5" placeholder="Copy them from your own M-PESA or I&amp;M chat, never from a customer's message"></textarea></label>
+          <button class="btn sm pri" style="margin-top:10px">Add</button></form>
+        <h3 style="margin-top:24px">Older messages from a backup file</h3>
+        <p class="small muted">On Android, the app SMS Backup &amp; Restore makes an .xml file. Choose it here: only M-PESA and I&amp;M messages from 2027 leave this device.</p>
+        <input type="file" id="xml" accept=".xml,text/xml" aria-label="Backup file"></div></div></section>
+    <section><h2>Messages (${d.total})</h2>
+      <form id="mq" class="row-btns" style="margin-bottom:12px"><input type="search" name="q" value="${esc(codesQ)}" placeholder="Code, name or amount" aria-label="Search messages" style="flex:1 1 220px;width:auto;margin:0"><button class="btn sm">Search</button></form>
+      ${d.messages.length ? `<div class="card">${d.messages.map((m) => bankMessageHtml(m, ` <button class="btn sm danger" type="button" data-delmsg="${m.id}">Hold to remove</button>`)).join('')}</div>${d.messages.length === 100 ? '<p class="small muted">The newest 100 are shown. Search to find older ones.</p>' : ''}` : emptyHtml(codesQ ? 'No message matches.' : 'No messages yet.', 'phone')}</section>`;
+
+  const look = $('#look');
+  look.addEventListener('submit', async (e) => {
+    e.preventDefault(); clearErrors(look); $('#look-out').innerHTML = '';
+    try {
+      const r = await api('/owner/codes/look-up', { method: 'POST', body: { code: look.code.value } });
+      $('#look-out').innerHTML = `<p style="margin:16px 0 10px"><b class="code">${esc(r.code)}</b> ${r.status === 'waiting' ? 'No messages are in yet, so this can\'t be checked.'
+        : r.flag ? `<span class="pill st-cancelled">${esc(r.flag)}</span> ${FLAG_HELP[r.status]}` : '<span class="pill st-ready">Found</span> This code is in your messages.'}</p>
+        ${r.messages.map((m) => bankMessageHtml(m)).join('')}
+        <p class="small muted">${r.orders.length ? r.orders.map((o) => `Recorded on <a href="#order/${encodeURIComponent(o.number)}">${esc(o.number)}</a> ${esc(o.customer)}, ${ksh(o.amount)}.`).join(' ') : 'Not recorded on any order.'}</p>`;
+    } catch (err) { showErrors(look, err); }
+  });
+  $$('form.flagged', view).forEach((f) => f.addEventListener('submit', async (e) => {
+    e.preventDefault(); clearErrors(f);
+    try { await api(`/owner/codes/${f.dataset.id}/answer`, { method: 'PUT', body: { result: e.submitter?.value || 'real', note: f.note.value } }); toast('Saved.'); codesView(); }
+    catch (err) { showErrors(f, err); }
+  }));
+  $$('[data-undo]', view).forEach((b) => b.addEventListener('click', async () => {
+    try { await api(`/owner/codes/${b.dataset.undo}/answer`, { method: 'DELETE' }); codesView(); } catch (err) { toast(err.message); }
+  }));
+  $$('[data-delmsg]', view).forEach((b) => holdToConfirm(b, async () => {
+    try { await api('/owner/bank-messages/' + b.dataset.delmsg, { method: 'DELETE' }); toast('Message removed.'); codesView(); } catch (err) { toast(err.message); }
+  }));
+  $$('[data-copy]', view).forEach((b) => b.addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText(b.dataset.copy); toast('Copied.'); } catch { toast('Press and hold the text to copy it.'); }
+  }));
+  $('#newkey').addEventListener('click', async () => {
+    try { codesView((await api('/owner/bank-phone', { method: 'POST' })).key); } catch (err) { toast(err.message); }
+  });
+  if ($('#nokey')) holdToConfirm($('#nokey'), async () => {
+    try { await api('/owner/bank-phone', { method: 'DELETE' }); toast('Phone disconnected.'); codesView(); } catch (err) { toast(err.message); }
+  });
+  const im = $('#im');
+  im.addEventListener('submit', async (e) => {
+    e.preventDefault(); clearErrors(im);
+    try { await api('/owner/bank-phone/im-name', { method: 'PUT', body: { imName: im.imName.value } }); toast('Name saved.'); codesView(); } catch (err) { showErrors(im, err); }
+  });
+  const added = (n) => `${n.saved} added${n.known ? `, ${n.known} already here` : ''}${n.old ? `, ${n.old} from before 2027 left out` : ''}${n.notin ? `, ${n.notin} that aren't money in left out` : ''}.`;
+  const paste = $('#paste');
+  paste.addEventListener('submit', async (e) => {
+    e.preventDefault(); clearErrors(paste);
+    try { toast(added(await api('/owner/bank-messages/paste', { method: 'POST', body: { bank: paste.bank.value, day: paste.day.value, text: paste.text.value } }))); codesView(); } catch (err) { showErrors(paste, err); }
+  });
+  $('#xml').addEventListener('change', async (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    e.target.disabled = true;
+    try {
+      const list = await readSmsBackup(file, d.imName);
+      const n = { saved: 0, known: 0, old: 0, notin: 0 };
+      for (let i = 0; i < list.length; i += 50) {
+        const r = await api('/owner/bank-messages/file', { method: 'POST', body: { messages: list.slice(i, i + 50) } });
+        for (const k in n) n[k] += r[k];
+      }
+      toast(list.length ? added(n) : 'That file has no M-PESA or I&M messages from 2027.');
+      codesView();
+    } catch (err) { toast(err.message); e.target.disabled = false; }
+  });
+  $('#mq').addEventListener('submit', (e) => { e.preventDefault(); codesQ = e.target.q.value.trim(); codesView(); });
+}
+
+/** Reads an "SMS Backup & Restore" file piece by piece (they can be very big) and keeps only received M-PESA and I&M messages from 2027. */
+async function readSmsBackup(file, imName) {
+  const out = [], since = Date.parse(BANK_SINCE);
+  const reader = file.stream().pipeThrough(new TextDecoderStream()).getReader();
+  for (let buf = ''; ;) {
+    const { value, done } = await reader.read();
+    if (done) return out;
+    buf += value;
+    let end = 0;
+    for (const m of buf.matchAll(/<sms\s(?:[^"'>]|"[^"]*"|'[^']*')*>/g)) {
+      end = m.index + m[0].length;
+      const el = new DOMParser().parseFromString(m[0], 'text/html').body.firstElementChild;
+      const get = (k) => el?.getAttribute(k) ?? '';
+      if (get('type') === '1' && Number(get('date')) >= since && bankOf(get('address'), imName)) out.push({ from: get('address'), text: get('body').slice(0, 1000), sentStamp: get('date') });
+    }
+    const open = buf.indexOf('<sms ', end);
+    buf = open >= 0 ? buf.slice(open) : buf.slice(Math.max(end, buf.length - 5));
+  }
 }
 
 // ---------------- owner: customers ----------------

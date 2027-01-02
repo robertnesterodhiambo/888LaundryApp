@@ -293,7 +293,7 @@ export function readMpesaSms(text) {
   for (const m of up.matchAll(/\b([A-Z][A-Z0-9]{9})\b/g)) {
     if (/\d/.test(m[1]) && /[A-Z].*[A-Z]/.test(m[1])) { code = m[1]; break; }
   }
-  const got = /received\s+Ksh\s?([\d,]+(?:\.\d{1,2})?)/i.exec(t);
+  const got = /received\s+(?:Ksh|KES)\s?([\d,]+(?:\.\d{1,2})?)/i.exec(t);
   return { code, amount: got ? Math.round(Number(got[1].replace(/,/g, ''))) : null, sender: (/from\s+([A-Za-z][A-Za-z ]+?)\s+(?:0\d|on\s)/i.exec(t) || [])[1]?.replace(/\s+/g, ' ') || '' };
 }
 /** Makes an M-Pesa code box accept a pasted SMS: keeps just the code and fills the amount box. */

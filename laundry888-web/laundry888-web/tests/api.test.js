@@ -1250,3 +1250,88 @@ test('Drying and folding lists orders by when they were spotted, and remembers t
   const seen = customerView(loadOrder(db, 'o.number = ?', a));
   assert.ok(!('firstLine' in seen) && !('spottedAt' in seen));
 });
+
+test('Check codes: messages come in safely, and codes that do not match are flagged for the owner only', async () => {
+  const owner = await staffLogin('owner', 'Owner-pass-123'), jane = await staffLogin();
+  const stamp = Date.parse('2027-03-04T09:00:00Z');
+  const sms = (code, rest) => `${code} Confirmed.${rest} New M-PESA balance is Ksh9,300.00. To reverse, forward this message to 456.`;
+  const got = (code, n) => sms(code, `You have received Ksh${n}.00 from JANE  DOE 0712000111 on 4/3/27 at 12:00 PM`);
+  assert.equal((await jane('/api/owner/codes')).status, 403);
+  assert.equal((await browser()('/api/owner/codes')).status, 401);
+
+  const { number } = (await owner('/api/staff/orders', { method: 'POST', body: { name: 'Code Check', phone: '0711000777', service: 'drop', items: { [priceId('Basket')]: 9 } } })).data;
+  const pay = (code, amount) => jane(`/api/staff/orders/${number}/payments`, { method: 'POST', body: { amount, method: 'mpesa', code } });
+  for (const [c, n] of [['UC41AAAAA1', 500], ['UC41AAAAA2', 600], ['UC41AAAAA3', 700], ['UC41AAAAA4', 800], ['UC41AAAAA5', 900], ['UC41AAAAA6', 100]]) assert.equal((await pay(c, n)).status, 201);
+  db.prepare("UPDATE payments SET received_at = '2027-03-04T09:00:00.000Z' WHERE code LIKE 'UC41AAAAA%'").run();
+  const flags = async () => Object.fromEntries((await owner('/api/owner/codes')).data.payments.filter((p) => p.code.startsWith('UC41') && p.toConfirm).map((p) => [p.code.slice(-1), p.status]));
+  assert.deepEqual(await flags(), {}); // nothing is flagged before the first message
+
+  // The phone: needs its key, and only the two senders count.
+  const send = (key, body) => fetch(base + '/api/phone-messages', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ key, ...body }) });
+  assert.equal((await send('', { from: 'MPESA', text: got('UC41AAAAA1', 500) })).status, 401);
+  assert.equal((await jane('/api/owner/bank-phone', { method: 'POST' })).status, 403);
+  const old = (await owner('/api/owner/bank-phone', { method: 'POST' })).data.key;
+  const { key } = (await owner('/api/owner/bank-phone', { method: 'POST' })).data;
+  assert.equal((await send(old, { from: 'MPESA', text: 'x' })).status, 401);
+  const phone = async (from, text, sentStamp = stamp) => (await (await send(key, { from, text, sentStamp })).json()).result;
+  assert.equal(await phone('+254712000111', got('UC41AAAAA2', 600)), 'sender'); // a customer's fake SMS
+  assert.equal(await phone('MPESA', got('UC41AAAAA1', 500)), 'saved');
+  assert.equal(await phone('MPESA', got('UC41AAAAA1', 500)), 'known');
+  assert.equal(await phone('MPESA', got('ULJ9T6ZZZ1', 500), Date.parse('2026-12-31T20:59:00Z')), 'old');
+  assert.equal(await phone('MPESA', got('UC41AAAAA3', 70)), 'saved');
+  assert.equal(await phone('MPESA', sms('UC41AAAAA4', 'Ksh800.00 sent to JOHN 0722000111 on 4/3/27 at 1:00 PM.')), 'notin'); // money out is never kept
+  await phone('MPESA', got('UC41AAAAA5', 900));
+  assert.equal(await phone('MPESA', 'UC41BBBBB5 Confirmed. Reversal of transaction UC41AAAAA5 has been successfully reversed on 4/3/27 at 2:00 PM and Ksh900.00 is debited from your M-PESA account.'), 'saved');
+  assert.equal(await phone('I&M Bank', 'Your OTP is 482913. Ref UC41OTP123'), 'notin');
+  assert.equal(await phone('IMB-KE', 'KES 100.00 credited. Ref: UC41AAAAA6'), 'sender');
+  assert.equal((await owner('/api/owner/codes')).data.phone.ignored, 'IMB-KE');
+  await owner('/api/owner/bank-phone/im-name', { method: 'PUT', body: { imName: 'IMB-KE' } });
+  assert.equal(await phone('IMB-KE', 'KES 100.00 credited to A/C XXXX1234 on 04-Mar-2027. Ref: UC41AAAAA6. Never share your OTP.'), 'saved');
+  assert.deepEqual(await flags(), { 2: 'missing', 3: 'less', 4: 'missing', 5: 'reversed' });
+  const money = (await owner('/api/owner/money?show=month')).data;
+  assert.equal(money.codesToConfirm, (await owner('/api/owner/codes')).data.toConfirm);
+
+  // Looking up any code, typed or inside a pasted message.
+  const look = async (code) => (await owner('/api/owner/codes/look-up', { method: 'POST', body: { code } })).data;
+  assert.deepEqual([(await look('uc41aaaaa6')).status, (await look('uc41aaaaa6')).messages[0].bank], ['found', 'im']);
+  assert.equal((await look(got('UC41NEVER1', 50))).status, 'missing');
+  assert.equal((await look('hello there')).field, 'code');
+
+  // The owner's answer clears a flag, but not if the messages later say something else.
+  const row = async (c) => (await owner('/api/owner/codes')).data.payments.find((p) => p.code === c);
+  const id = (await row('UC41AAAAA2')).id, answer = { method: 'PUT', body: { result: 'real', note: 'Paid to my other number' } };
+  assert.equal((await jane(`/api/owner/codes/${id}/answer`, answer)).status, 403);
+  assert.equal((await owner(`/api/owner/codes/${id}/answer`, answer)).status, 200);
+  assert.equal((await row('UC41AAAAA2')).answer.note, 'Paid to my other number');
+  assert.equal((await flags())[2], undefined);
+  const paste = (await owner('/api/owner/bank-messages/paste', { method: 'POST', body: { bank: 'mpesa', text: `${got('UC41AAAAA2', 60)}\n${got('UC41AAAAA1', 500)}\n${got('ULJ9T6ZZZ2', 5).replace('4/3/27', '30/12/26')}` } })).data;
+  assert.deepEqual([paste.saved, paste.known, paste.old], [1, 1, 1]);
+  assert.equal((await flags())[2], 'less');
+
+  // An I&M message has two codes and no date. Either code works, but the same money can't be used twice.
+  const im = (ref, code, n) => `You have received KES ${n}.00 from TEST PERSON. Transaction Ref ID: ${ref}. Mpesa Ref ID: ${code}. Bank to Mpesa Ni Sare Kabisa with I&M Bank. Visit https://example.com/?p=ABCD1234EF for more info.`;
+  assert.equal(await phone('I&M Bank', im('1234ABCD5678', 'UC41IMAAA1', 300)), 'saved');
+  assert.deepEqual([(await look('1234abcd5678')).status, (await look('UC41IMAAA1')).status, (await look('ABCD1234EF')).status], ['found', 'found', 'missing']);
+  assert.equal((await pay('1234ABCD5678', 300)).status, 201);
+  assert.match((await pay('UC41IMAAA1', 300)).data.error, /already been recorded as 1234ABCD5678/);
+  assert.equal((await pay(im('1111ABCD2222', 'UC41IMAAA2', 200), 200)).status, 201);
+  assert.equal((await pay('1111ABCD2222', 200)).status, 201); // the message isn't here yet
+  await phone('I&M Bank', im('1111ABCD2222', 'UC41IMAAA2', 200));
+  assert.deepEqual([(await row('UC41IMAAA2')).status, (await row('1111ABCD2222')).status], ['twice', 'twice']);
+
+  // The code is right but the order is paid above its bill.
+  const small = (await owner('/api/staff/orders', { method: 'POST', body: { name: 'Over Paid', phone: '0711000776', service: 'drop', items: { [priceId('Basket')]: 1 }, payAmount: 650, payMethod: 'mpesa', payCode: 'UC41OVERP1' } })).data.number;
+  await phone('MPESA', got('UC41OVERP1', 650));
+  assert.deepEqual([(await row('UC41OVERP1')).status, (await row('UC41OVERP1')).flag, (await row('UC41OVERP1')).bill], ['over', 'Paid KSh 50 more than the bill', 600]);
+  assert.ok(small);
+
+  // A backup file, and removing a message.
+  const file = (await owner('/api/owner/bank-messages/file', { method: 'POST', body: { messages: [{ from: 'MPESA', text: got('UC41AAAAA7', 5), sentStamp: String(stamp) }, { from: '0712000111', text: got('UC41AAAAA8', 5), sentStamp: String(stamp) }, null] } })).data;
+  assert.deepEqual([file.saved, file.sender], [1, 2]);
+  const [m] = (await owner('/api/owner/codes?q=UC41AAAAA7')).data.messages;
+  assert.equal(m.at, '2027-03-04T09:00:00.000Z');
+  assert.equal((await owner('/api/owner/bank-messages/' + m.id, { method: 'DELETE' })).status, 200);
+  assert.equal((await look('UC41AAAAA7')).status, 'missing');
+  await owner('/api/owner/bank-phone', { method: 'DELETE' });
+  assert.equal((await send(key, { from: 'MPESA', text: got('UC41AAAAA9', 5) })).status, 401);
+});

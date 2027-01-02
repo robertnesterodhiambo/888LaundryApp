@@ -461,11 +461,14 @@ export const BALANCE_SQL = `(COALESCE(o.final_price, MAX(0, COALESCE((SELECT SUM
 const MPESA_RE = /\b([A-Z][A-Z0-9]{9})\b/g;
 const looksLikeCode = (c) => /^[A-Z][A-Z0-9]{9}$/.test(c) && /\d/.test(c) && /[A-Z].*[A-Z]/.test(c);
 
+// I&M Bank's own reference looks like 1234ABCD5678. Customers who pay from I&M may give that one instead.
+const IM_REF = /^(?=(?:.*[A-Z]){2})\d{4}[A-Z0-9]{8}$/;
+
 /** Takes what staff typed or pasted (just the code, or the whole SMS) and returns the code, or '' if none. */
 export function findMpesaCode(raw) {
   const text = String(raw ?? '').toUpperCase().trim();
   const compact = text.replace(/\s+/g, '');
-  if (looksLikeCode(compact)) return compact;
+  if (looksLikeCode(compact) || IM_REF.test(compact)) return compact;
   for (const m of text.matchAll(MPESA_RE)) if (looksLikeCode(m[1])) return m[1];
   return '';
 }
