@@ -26,6 +26,8 @@ export function openDb(file = process.env.DB_FILE || join(root, 'data', 'laundry
 
 /** Changes for databases made by an older version of the app. Safe to run every time. */
 function migrate(db) {
+  const ucols = db.prepare('PRAGMA table_info(users)').all().map((c) => c.name);
+  if (!ucols.includes('email')) db.exec("ALTER TABLE users ADD COLUMN email TEXT NOT NULL DEFAULT ''");
   const cols = db.prepare('PRAGMA table_info(customers)').all().map((c) => c.name);
   if (!cols.includes('code')) db.exec("ALTER TABLE customers ADD COLUMN code TEXT NOT NULL DEFAULT ''");
   db.exec("CREATE UNIQUE INDEX IF NOT EXISTS customers_code ON customers(lower(code)) WHERE code <> ''");

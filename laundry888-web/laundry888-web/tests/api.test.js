@@ -6,13 +6,14 @@ import { hashPassword, ensureRootAdmin } from '../lib/auth.js';
 import { createApp } from '../server.js';
 import { nairobiDate, slotProblem, loadOrder } from '../lib/logic.js';
 
-let server, base, db;
+let server, base, db, mailDown = false;
+const mails = [];
 before(async () => {
   db = openDb(':memory:');
   seedPrices(db);
   db.prepare("INSERT INTO users (username, password_hash, role, name) VALUES ('owner', ?, 'owner', 'Robert')").run(await hashPassword('Owner-pass-123'));
   db.prepare("INSERT INTO users (username, password_hash, role, name) VALUES ('jane', ?, 'staff', 'Jane')").run(await hashPassword('Jane-pass-123'));
-  server = createApp(db).listen(0);
+  server = createApp(db, { sendMail: async (m) => { if (mailDown) throw new Error('down'); mails.push(m); } }).listen(0);
   await new Promise((r) => server.once('listening', r));
   base = `http://127.0.0.1:${server.address().port}`;
 });
@@ -928,4 +929,83 @@ test('the daily copy needs the exact backup token, and is a complete database', 
     for (const table of ['orders', 'customers', 'payments', 'users']) assert.equal(count(copy, table), count(db, table));
     copy.close();
   } finally { delete process.env.BACKUP_TOKEN; rmSync(dir, { recursive: true, force: true }); }
+});
+
+const codeIn = (m) => m.text.match(/\b\d{6}\b/)[0];
+const forgot = (phone) => browser()('/api/password/forgot', { method: 'POST', body: { phone } });
+const reset = (b, phone, code, password = 'New-linen-42') => b('/api/password/reset', { method: 'POST', body: { phone, code, password } });
+
+test('forgotten password by email: one code, used once, sent only to the saved email', async () => {
+  const phone = '0708000111';
+  const old = browser();
+  const signup = (email) => old('/api/signup', { method: 'POST', body: { name: 'Zawadi', phone, password: 'Laundry-day-77', email } });
+  for (const bad of ['nope', 'a@b.com,c@d.com', 'a@b.com\nBcc: c@d.com']) assert.ok((await signup(bad)).data.errors.email, bad);
+  assert.equal((await signup('zawadi@example.com')).status, 201);
+  assert.equal((await old('/api/me')).data.user.email, 'zawadi@example.com');
+
+  assert.equal((await forgot('0708999999')).data.field, 'phone'); // no such account
+  const r = await forgot('+254 708 000 111');
+  assert.equal(r.status, 200);
+  assert.equal(r.data.sentTo, 'z•••@example.com');
+  const first = mails.at(-1);
+  assert.equal(first.to, 'zawadi@example.com');
+  assert.ok(!JSON.stringify(r.data).includes(codeIn(first)));
+  assert.ok(!JSON.stringify(db.prepare('SELECT * FROM password_codes').all()).includes(codeIn(first)));
+
+  await forgot(phone);
+  const code = codeIn(mails.at(-1));
+  const b = browser();
+  if (codeIn(first) !== code) assert.equal((await reset(b, phone, codeIn(first))).data.field, 'code'); // the older code stopped working
+  assert.equal((await reset(b, phone, code, 'short')).data.field, 'password'); // right code, weak password: the code still works
+  assert.equal((await reset(b, phone, code)).status, 200);
+  assert.equal((await b('/api/my/orders')).status, 200);
+  assert.equal((await old('/api/my/orders')).status, 401); // other phones are logged out
+  assert.equal((await reset(browser(), phone, code)).data.field, 'code'); // used
+  assert.equal((await browser()('/api/login', { method: 'POST', body: { username: phone, password: 'New-linen-42' } })).status, 200);
+
+  assert.equal((await forgot(phone)).status, 200);
+  assert.equal((await forgot(phone)).status, 429); // 3 an hour
+});
+
+test('password codes: wrong tries, expiry, failed email, no email and staff', async () => {
+  const phone = '0708000222', b = await customer(phone, 'Njeri');
+  assert.match((await forgot(phone)).data.error, /no email/);
+  const save = (email, current) => b('/api/my/email', { method: 'POST', body: { email, current } });
+  assert.equal((await save('njeri@example.com', 'wrong')).data.field, 'current');
+  assert.equal((await save('njeri@example.com', 'Laundry-day-77')).status, 200);
+
+  mailDown = true;
+  assert.equal((await forgot(phone)).status, 502);
+  mailDown = false;
+
+  await forgot(phone);
+  let code = codeIn(mails.at(-1));
+  const wrong = code === '000000' ? '111111' : '000000';
+  await Promise.all(Array.from({ length: 5 }, () => reset(browser(), phone, wrong)));
+  assert.equal((await reset(browser(), phone, code)).data.field, 'code'); // 5 wrong tries kill it
+
+  await forgot(phone);
+  code = codeIn(mails.at(-1));
+  db.prepare("UPDATE password_codes SET expires_at = '2020-01-01T00:00:00.000Z'").run();
+  assert.equal((await reset(browser(), phone, code)).data.field, 'code');
+
+  await forgot(phone);
+  code = codeIn(mails.at(-1));
+  await save('other@example.com', 'Laundry-day-77'); // changing the email cancels codes sent to the old one
+  assert.equal((await reset(browser(), phone, code)).data.field, 'code');
+
+  // A staff login that looks like a phone number can't be reset this way.
+  db.prepare("INSERT INTO users (username, password_hash, role, name, email) VALUES ('0708000333', 'x', 'staff', 'S', 's@example.com')").run();
+  assert.match((await forgot('0708000333')).data.error, /couldn't find/);
+});
+
+test('without a mailbox the site says to call', async () => {
+  const plain = createApp(db).listen(0);
+  await new Promise((r) => plain.once('listening', r));
+  const url = `http://127.0.0.1:${plain.address().port}/api`;
+  try {
+    assert.equal((await (await fetch(url + '/public')).json()).resetByEmail, false);
+    const r = await fetch(url + '/password/forgot', { method: 'POST', headers: { 'X-Requested-With': 'fetch', 'Content-Type': 'application/json' }, body: '{"phone":"0708000111"}' });
+    assert.equal(r.status, 503);
+  } finally { plain.close(); }
 });

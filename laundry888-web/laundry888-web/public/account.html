@@ -30,6 +30,14 @@
       </div>
       <div class="row-btns" style="justify-content:space-between;margin-top:8px"><span class="small muted">Phone: <span id="phone"></span></span><button class="btn" type="submit">Save details</button></div>
     </form>
+    <form id="emf" class="card" style="max-width:680px;margin-top:16px" novalidate>
+      <h3>Email for a forgotten password</h3><p class="small muted">If you forget your password, we send a code to this email so you can set a new one.</p><p class="msg form-msg" hidden></p>
+      <div class="fields">
+        <label>Email<input type="email" name="email" data-field="email" autocomplete="email" maxlength="254" placeholder="name@gmail.com"></label>
+        <label>Current password<input type="password" name="current" data-field="current" autocomplete="current-password"></label>
+      </div>
+      <div class="row-btns" style="justify-content:flex-end;margin-top:8px"><button class="btn">Save email</button></div>
+    </form>
     <form id="pwf" class="card" style="max-width:680px;margin-top:16px" novalidate>
       <h3>Change password</h3><p class="msg form-msg" hidden></p>
       <div class="fields">
