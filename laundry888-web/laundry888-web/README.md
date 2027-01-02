@@ -103,6 +103,8 @@ Optional environment variables (set them before `npm start`):
 
 Any host that runs Node.js and keeps files between restarts will work, for example a small VPS, Railway or Render with a disk. The database file must not be wiped on each deploy. Run `npm install`, `npm run setup` once, then `npm start`. Put it behind https and set `COOKIE_SECURE=1`.
 
+**cPanel (Setup Node.js App):** choose Node 22.13 or newer, set the application root to this folder (keep it outside `public_html`) and the startup file to `app.cjs`. The host loads that file itself, so `server.js` won't start there. `app.cjs` also reads `.env`.
+
 ## Security built in
 
 - Passwords are stored as scrypt hashes, never as plain text. Login cookies are HttpOnly, and their session keys are stored hashed.
@@ -114,6 +116,7 @@ Any host that runs Node.js and keeps files between restarts will work, for examp
 
 ```
 server.js            web server and all API routes
+app.cjs              startup file for cPanel hosting
 lib/db.js            opens data/laundry.db and loads the price list
 lib/logic.js         order steps, totals, offers, order numbers
 lib/auth.js          passwords, login sessions, who can do what
