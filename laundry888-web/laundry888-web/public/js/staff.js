@@ -146,7 +146,7 @@ const orderCard = (o) => `<a class="card ocard" href="#order/${encodeURIComponen
   <span class="small">${esc(o.lines.map(lineText).join(', '))}${!o.lines.length ? ` <span class="pill st-pending">Weigh and price</span>` : ''}</span>
   <span class="meta" style="display:flex;gap:6px;align-items:center">${icon('shirt')} ${o.pieces ? `${o.pieces.total} piece${o.pieces.total === 1 ? '' : 's'} counted` : '<span style="color:var(--warn)">Not counted yet</span>'}</span>
   ${o.pickupAt && ['pending', 'confirmed'].includes(o.status) ? `<span class="meta" style="display:flex;gap:6px;align-items:center">${icon('calendar')} Pickup ${esc(fmtLocal(o.pickupAt))}</span>` : ''}
-  <div class="foot">${bills ? `<span>Total <b>${ksh(o.total)}</b></span>${o.balance ? `<span class="owe">Owes ${ksh(o.balance)}</span>` : '<span class="paid">Paid</span>'}`
+  <div class="foot">${bills ? `<span>Total <b>${ksh(o.total)}</b>${o.lowered ? ` <span class="small muted">lowered by ${ksh(o.lowered.by)}</span>` : ''}</span>${o.balance ? `<span class="owe">Owes ${ksh(o.balance)}</span>` : '<span class="paid">Paid</span>'}`
     : `<span class="meta">Received ${esc(fmtTime(o.createdAt))}</span><span class="meta">${esc(o.nextLabel ? 'Next: ' + o.nextLabel : '')}</span>`}</div></a>`;
 
 // ---------------- one order ----------------
@@ -207,7 +207,7 @@ async function orderView(number) {
           ${pieceInputsHtml(kinds, o.pieces?.counts)}
           <div class="count-total"><span>Total <b id="ptotal">0</b> pieces</span><button class="btn pri">Save count</button></div>
         </form>
-        ${bills ? `<div class="card"><h3>Bill</h3>${unpriced ? '<p class="muted" style="margin:0">Not priced yet. Weigh it first.</p>' : summaryHtml(o)}</div>` : `<div class="card"><h3>Items</h3><table><tbody>${o.lines.map((l) => `<tr><td>${esc(lineText(l))}</td></tr>`).join('')}</tbody></table></div>`}
+        ${bills ? `<div class="card"><h3>Bill</h3>${unpriced ? '<p class="muted" style="margin:0">Not priced yet. Weigh it first.</p>' : summaryHtml(o) + (owner && o.status !== 'cancelled' ? finalPriceHtml(o) : '')}</div>` : `<div class="card"><h3>Items</h3><table><tbody>${o.lines.map((l) => `<tr><td>${esc(lineText(l))}</td></tr>`).join('')}</tbody></table></div>`}
         ${bills && o.balance && !unpriced ? `<form id="pay" class="card" style="margin-top:14px" novalidate>
           <h3>Record a payment</h3><p class="msg form-msg" hidden></p>
           <div class="fields">
@@ -216,7 +216,7 @@ async function orderView(number) {
             <label class="full">M-Pesa code<input name="code" data-field="code" autocapitalize="characters"></label>
           </div><p><button class="btn pri">Save payment</button></p></form>` : ''}
         ${bills && o.payments.length ? `<div class="card" style="margin-top:14px"><h3>Payments</h3><table class="small"><tbody>${o.payments.map((p) =>
-          `<tr><td>${esc(fmtTime(p.at))}<br><span class="muted">${p.method === 'mpesa' ? 'M-Pesa' : 'Cash'} ${esc(p.code)}</span></td><td class="num"><b>${ksh(p.amount)}</b><br><span class="small muted">Confirmed by ${esc(p.by || '—')}</span></td></tr>`).join('')}</tbody></table></div>` : ''}
+          `<tr><td>${esc(fmtTime(p.at))}<br><span class="muted">${p.method === 'mpesa' ? 'M-Pesa' : 'Cash'} ${esc(p.code)}</span></td><td class="num"><b>${ksh(p.amount)}</b>${p.returned ? `<br><span class="small muted">${ksh(p.returned)} given back</span>` : ''}<br><span class="small muted">Confirmed by ${esc(p.by || '—')}</span></td></tr>`).join('')}</tbody></table></div>` : ''}
         ${owner ? `<div class="card" style="margin-top:14px"><h3>Delete this order</h3>
           <p class="small muted" style="margin:0 0 12px">It leaves every list, and the customer no longer sees it. A copy is kept under Deleted orders.${o.paid ? ` <b>The ${ksh(o.paid)} paid on it also leaves the Money totals.</b>` : ''}</p>
           <button class="btn sm danger" type="button" id="del-order">Hold to delete order</button></div>` : ''}
@@ -263,6 +263,7 @@ async function orderView(number) {
       toast(`Count saved: ${pieceTotal(count)} pieces.`); orderView(number);
     } catch (err) { showErrors(count, err); }
   });
+  wireFinalPrice(o, () => orderView(number));
   const del = $('#del-order');
   if (del) holdToConfirm(del, async () => {
     try { await api('/owner/orders/' + encodeURIComponent(o.number), { method: 'DELETE' }); toast(`Order ${o.number} deleted.`); location.hash = 'orders'; }
@@ -285,6 +286,46 @@ async function orderView(number) {
       await withProgress($('.btn.pri', pay), () => api(`/staff/orders/${encodeURIComponent(o.number)}/payments`, { method: 'POST', body: { amount: pay.amount.value, method: pay.method.value, code: pay.code.value } }));
       toast(`Payment of ${ksh(pay.amount.value)} recorded.`); orderView(number);
     } catch (err) { showErrors(pay, err); }
+  });
+}
+
+/** Owner: agree a lower final price with a customer who bargains. Employees and customers only see the new total. */
+function finalPriceHtml(o) {
+  const l = o.lowered;
+  return `${l ? `<p class="small muted" style="margin:12px 0 0">Set by ${esc(l.who || '—')}, ${esc(fmtTime(l.at))}. Only you see the normal total and the amount lowered.</p>` : ''}
+    <div class="row-btns" id="fp-btns" style="margin-top:12px"><button class="btn sm" type="button" id="fp-open">${l ? 'Change final price' : 'Lower final price'}</button>${l ? '<button class="btn sm" type="button" id="fp-clear">Back to normal total</button>' : ''}</div>
+    <form id="fp" hidden novalidate style="margin-top:14px"><p class="msg form-msg" hidden></p>
+      <label>Final price (KSh)<input name="price" data-field="finalPrice" type="number" min="1" max="${l ? l.from : o.total}" inputmode="numeric" value="${o.total}"></label>
+      <p class="small muted" id="fp-note" style="margin:8px 0 12px" aria-live="polite"></p>
+      <div class="row-btns"><button class="btn pri">Save final price</button><button class="btn" type="button" id="fp-cancel">Cancel</button></div></form>`;
+}
+function wireFinalPrice(o, reload) {
+  const f = $('#fp');
+  if (!f) return;
+  const url = `/owner/orders/${encodeURIComponent(o.number)}/final-price`;
+  const normal = o.lowered ? o.lowered.from : o.total;
+  const received = o.payments.reduce((a, p) => a + p.amount + (p.returned || 0), 0);
+  const note = () => {
+    const v = Math.round(Number(f.price.value) || 0);
+    $('#fp-note').innerHTML = v > 0 && v < normal
+      ? `Normal total ${ksh(normal)}, lowered by <b>${ksh(normal - v)}</b>.${received > v ? ` The customer already paid ${ksh(received)}, so <b>${ksh(received - v)}</b> will count as given back and leave the Money totals.` : ''}`
+      : `Normal total ${ksh(normal)}.`;
+  };
+  const show = (open) => { f.hidden = !open; $('#fp-btns').hidden = open; };
+  $('#fp-open').addEventListener('click', () => { show(true); note(); f.price.focus(); f.price.select(); });
+  $('#fp-cancel').addEventListener('click', () => { clearErrors(f); f.reset(); show(false); });
+  f.addEventListener('input', note);
+  f.addEventListener('submit', async (e) => {
+    e.preventDefault(); clearErrors(f);
+    try {
+      const r = await withProgress($('.btn.pri', f), () => api(url, { method: 'PUT', body: { price: f.price.value } }));
+      toast(`Final price: ${ksh(r.order.total)}.`); reload();
+    } catch (err) { showErrors(f, err); }
+  });
+  $('#fp-clear')?.addEventListener('click', async (e) => {
+    e.currentTarget.disabled = true;
+    try { await api(url, { method: 'DELETE' }); toast(`Back to the normal total: ${ksh(normal)}.`); } catch (err) { toast(err.message); }
+    reload();
   });
 }
 
@@ -332,7 +373,7 @@ async function orderFormView(number) {
         </div>
         <h3 style="margin-top:22px">Items</h3>
         ${locked ? '<p class="small muted">This order is already priced. Ask the owner if the bill needs to change.</p>' : ''}
-        <div class="group" data-field="items">${itemRowsHtml(prices, values, bills)}</div>
+        <div class="group" data-field="items">${itemRowsHtml(prices, values, bills && !locked)}</div>
         <div class="fields">
           ${owner ? `<label class="deliv">Delivery fee (KSh)<input name="deliveryFee" data-field="deliveryFee" type="number" min="0" value="${o?.deliveryFee ?? 0}"></label>
           <label>Discount (KSh)<input name="discount" data-field="discount" type="number" min="0" value="${o?.discount ?? 0}"></label>` : ''}
@@ -351,6 +392,7 @@ async function orderFormView(number) {
         <div id="lines"></div>
         <div class="line tot"><span>Items</span><span id="tot">KSh 0</span></div>
         ${owner ? '<p class="small" style="opacity:.85">Delivery fee and discount are added when you save.</p>' : ''}
+        ${o?.lowered ? `<p class="small" style="opacity:.85">You lowered this order to ${ksh(o.total)}. If you change the items, delivery fee or discount, set the final price again.</p>` : ''}
         <button class="btn white round" style="width:100%;margin-top:12px">${o ? 'Save changes' : 'Save order'}</button>
         ${o ? `<a class="btn round" style="width:100%;margin-top:8px" href="#order/${encodeURIComponent(o.number)}">Cancel</a>` : ''}
       </aside>
@@ -393,7 +435,7 @@ async function orderFormView(number) {
   }
   if (f.payCode) mpesaBox(f.payCode, f.payAmount);
   const showDeliv = () => $$('.deliv', f).forEach((el) => { el.hidden = f.service.value !== 'delivery'; });
-  const upd = () => estimate(f, $('#lines'), $('#tot'), bills);
+  const upd = () => estimate(f, $('#lines'), $('#tot'), bills && !locked);
   f.addEventListener('input', upd); f.addEventListener('change', showDeliv); upd(); showDeliv();
   const pickup = wireTimePicker(f, 'pickupAt', o?.pickupAt, pub.business.hours);
   const delivery = wireTimePicker(f, 'deliverAt', o?.deliverAt, pub.business.hours, pickup);
@@ -414,7 +456,7 @@ async function orderFormView(number) {
     };
     try {
       const r = await withProgress($('.sum button', f), () => api(o ? '/staff/orders/' + encodeURIComponent(o.number) : '/staff/orders', { method: o ? 'PUT' : 'POST', body }));
-      toast(o ? 'Changes saved.' : `Order ${r.number} saved.`);
+      toast(r.finalRemoved ? 'Saved. The bill changed, so the final price was removed. Set it again if it still applies.' : o ? 'Changes saved.' : `Order ${r.number} saved.`);
       location.hash = 'order/' + encodeURIComponent(r.number);
     } catch (err) { showErrors(f, err); }
   });
@@ -461,7 +503,7 @@ async function moneyView() {
     <section><h2>Payments</h2>
       <div class="tabs"><div class="seg" id="mtabs"><a href="#money" data-s="today" data-k="today" aria-current="${moneyShow === 'today'}">Today</a><a href="#money" data-s="month" data-k="month" aria-current="${moneyShow === 'month'}">This month</a></div></div>
       ${d.payments.length ? `<div class="scroll"><table><thead><tr><th>Time</th><th>Order</th><th>Customer</th><th>Method</th><th>M-Pesa code</th><th class="num">Amount</th><th>Confirmed by</th></tr></thead><tbody>${d.payments.map((p) =>
-        `<tr><td>${esc(fmtTime(p.at))}</td><td><a href="#order/${encodeURIComponent(p.number)}">${esc(p.number)}</a></td><td>${esc(p.customer)}</td><td>${p.method === 'mpesa' ? 'M-Pesa' : 'Cash'}</td><td>${esc(p.code || '—')}</td><td class="num"><b>${ksh(p.amount)}</b></td><td>${esc(p.by || '—')}</td></tr>`).join('')}</tbody></table></div>` : emptyHtml('No payments recorded yet.', 'wallet')}
+        `<tr><td>${esc(fmtTime(p.at))}</td><td><a href="#order/${encodeURIComponent(p.number)}">${esc(p.number)}</a></td><td>${esc(p.customer)}</td><td>${p.method === 'mpesa' ? 'M-Pesa' : 'Cash'}</td><td>${esc(p.code || '—')}</td><td class="num"><b>${ksh(p.amount)}</b>${p.returned ? `<br><span class="small muted">${ksh(p.returned)} given back</span>` : ''}</td><td>${esc(p.by || '—')}</td></tr>`).join('')}</tbody></table></div>` : emptyHtml('No payments recorded yet.', 'wallet')}
       ${d.byPerson.length ? `<h3 style="margin-top:18px">Confirmed by each person (${moneyShow === 'today' ? 'today' : 'this month'})</h3><div class="scroll"><table><thead><tr><th>Person</th><th class="num">Payments</th><th class="num">M-Pesa</th><th class="num">Cash</th><th class="num">Total</th></tr></thead><tbody>${d.byPerson.map((b) =>
         `<tr><td><b>${esc(b.name)}</b></td><td class="num">${b.n}</td><td class="num">${ksh(b.mpesa)}</td><td class="num">${ksh(b.cash)}</td><td class="num"><b>${ksh(b.total)}</b></td></tr>`).join('')}</tbody></table></div>` : ''}
     </section>`;
@@ -758,7 +800,7 @@ function deletedOrder(o) {
       </section>
       <aside><div class="card"><h3>Bill</h3>${o.lines.length ? summaryHtml(o) : '<p class="muted" style="margin:0">It was never priced.</p>'}</div>
         ${o.payments.length ? `<div class="card" style="margin-top:14px"><h3>Payments</h3><table class="small"><tbody>${o.payments.map((p) =>
-          `<tr><td>${esc(fmtTime(p.at))}<br><span class="muted">${p.method === 'mpesa' ? 'M-Pesa' : 'Cash'} ${esc(p.code)}</span></td><td class="num"><b>${ksh(p.amount)}</b><br><span class="small muted">Confirmed by ${esc(p.by || '—')}</span></td></tr>`).join('')}</tbody></table></div>` : ''}
+          `<tr><td>${esc(fmtTime(p.at))}<br><span class="muted">${p.method === 'mpesa' ? 'M-Pesa' : 'Cash'} ${esc(p.code)}</span></td><td class="num"><b>${ksh(p.amount)}</b>${p.returned ? `<br><span class="small muted">${ksh(p.returned)} given back</span>` : ''}<br><span class="small muted">Confirmed by ${esc(p.by || '—')}</span></td></tr>`).join('')}</tbody></table></div>` : ''}
       </aside></div>`;
 }
 

@@ -87,9 +87,9 @@ export function lineAmount(l) {
 }
 
 const ORDER_SELECT = `SELECT o.*, c.name AS customer_name, c.phone AS customer_phone, c.code AS customer_code, c.location AS customer_location,
-      c.user_id AS customer_user_id, f.title AS offer_title, x.name AS deleted_by_name
+      c.user_id AS customer_user_id, f.title AS offer_title, x.name AS deleted_by_name, y.name AS final_by_name
     FROM orders o JOIN customers c ON c.id = o.customer_id LEFT JOIN offers f ON f.id = o.offer_id
-      LEFT JOIN users x ON x.id = o.deleted_by`;
+      LEFT JOIN users x ON x.id = o.deleted_by LEFT JOIN users y ON y.id = o.final_by`;
 // Deleted orders stay in the database but are left out of everything except the Deleted orders page.
 
 /** Load an order with its lines, payments and history, and add totals and the step timeline. */
@@ -124,8 +124,9 @@ function decorateAll(db, rows) {
 
 function decorate(o, lines, payments, events, pieces) {
   const subtotal = lines.reduce((a, l) => a + lineAmount(l), 0);
-  const total = Math.max(0, subtotal + o.delivery_fee - o.discount);
-  const paid = payments.reduce((a, p) => a + p.amount, 0);
+  const normal = Math.max(0, subtotal + o.delivery_fee - o.discount);
+  const total = o.final_price ?? normal;
+  const paid = payments.reduce((a, p) => a + p.amount - p.returned, 0);
   const flow = flowOf(o.service);
   const cur = flow.indexOf(o.status);
   const times = {};
@@ -138,7 +139,8 @@ function decorate(o, lines, payments, events, pieces) {
     createdAt: o.created_at, updatedAt: o.updated_at,
     customer: { id: o.customer_id, name: o.customer_name, phone: o.customer_phone, code: o.customer_code, location: o.customer_location, hasAccount: o.customer_user_id != null },
     lines: lines.map((l) => ({ priceId: l.price_id, name: l.name, unit: l.unit, price: l.price, qty: l.qty, amount: lineAmount(l) })),
-    payments: payments.map((p) => ({ amount: p.amount, method: p.method, code: p.code, at: p.received_at, by: p.by_name })),
+    payments: payments.map((p) => ({ amount: p.amount - p.returned, method: p.method, code: p.code, at: p.received_at, by: p.by_name,
+      ...(p.returned ? { returned: p.returned } : {}) })),
     history: events.map((e) => ({ status: e.status, label: labelFor(o.service, e.status), at: e.at,
       by: e.by_name ? (e.by_role === 'customer' ? 'Customer (online)' : e.by_name) : '' })),
     steps: o.status === 'cancelled' ? [] : flow.map((s, i) => ({ key: s, label: labelFor(o.service, s),
@@ -149,6 +151,8 @@ function decorate(o, lines, payments, events, pieces) {
     // Priced by the shop, or work has started. Items a customer typed while booking online are only an estimate.
     billLocked: lines.length > 0 && (o.source === 'staff' || !!o.priced_at || workStarted(o.service, o.status)),
     pieces,
+    // Owner only: billFor() removes this, and everything that gives it away, for everyone else.
+    ...(o.final_price != null ? { lowered: { from: normal, by: normal - total, who: o.final_by_name || '', at: o.final_at } } : {}),
     ...(o.deleted_at ? { deletedAt: o.deleted_at, deletedBy: o.deleted_by_name || '' } : {}),
   };
 }
@@ -217,7 +221,8 @@ export function customerLabel(service, status) {
 // Customers may cancel or move their own pickup until the laundry has been collected.
 export const CUSTOMER_CAN_CHANGE = ['pending', 'confirmed'];
 
-export function customerView(o) {
+export function customerView(order) {
+  const o = billFor(order);
   const { history, payments, pieces, customer, nextLabel, billLocked, ...rest } = o;
   const { code, ...who } = customer; // the code name is for staff only
   return {
@@ -292,6 +297,7 @@ export function updateOrder(db, order, { service, location, pickupAt, deliverAt,
     writeLines(db, order.id, quantities, keep);
     if (quantities.length) db.prepare('UPDATE orders SET weigh_later = 0 WHERE id = ?').run(order.id);
     if (order.billLocked || !sameItems(order, quantities)) lockBill(db, order.id);
+    dropStaleFinalPrice(db, order);
   });
 }
 
@@ -308,11 +314,51 @@ export function priceOrder(db, order, quantities, offer) {
     }
     db.prepare('UPDATE orders SET weigh_later = 0, discount = ?, updated_at = ? WHERE id = ?').run(discount, nowIso(), order.id);
     lockBill(db, order.id);
+    dropStaleFinalPrice(db, order);
   });
 }
 /** Marks the bill as set by the shop, so from now on only the owner can change it. */
 function lockBill(db, orderId) {
   db.prepare('UPDATE orders SET priced_at = COALESCE(priced_at, ?) WHERE id = ?').run(nowIso(), orderId);
+}
+
+// ---------- final price agreed with a customer (owner only) ----------
+/** Sets the order's final price, or removes it with null. The items keep their normal prices, so the reduction stays on record.
+ *  If more was already paid, the difference counts as given back, taken off the latest payment first, so the Money page matches. */
+export function setFinalPrice(db, order, price, userId) {
+  tx(db, () => {
+    writeFinalPrice(db, order.id, price, userId);
+    lockBill(db, order.id);
+  });
+}
+function writeFinalPrice(db, orderId, price, userId) {
+  db.prepare('UPDATE orders SET final_price = ?, final_by = ?, final_at = ? WHERE id = ?')
+    .run(price, price == null ? null : userId, price == null ? null : nowIso(), orderId);
+  db.prepare('UPDATE payments SET returned = 0 WHERE order_id = ?').run(orderId);
+  if (price == null) return;
+  const payments = db.prepare('SELECT id, amount FROM payments WHERE order_id = ? ORDER BY received_at DESC, id DESC').all(orderId);
+  let over = payments.reduce((a, p) => a + p.amount, 0) - price;
+  for (const p of payments) {
+    if (over <= 0) break;
+    const back = Math.min(over, p.amount);
+    db.prepare('UPDATE payments SET returned = ? WHERE id = ?').run(back, p.id);
+    over -= back;
+  }
+}
+/** A final price was agreed for one bill. If the owner then changes that bill, it no longer applies. */
+function dropStaleFinalPrice(db, before) {
+  if (before.lowered && loadOrder(db, 'o.id = ?', before.id).lowered.from !== before.lowered.from) writeFinalPrice(db, before.id, null, null);
+}
+/** The bill for anyone but the owner, and for receipts. With a final price, only the total is shown:
+ *  item prices, delivery and discount would add up to the old total and give the reduction away. */
+export function billFor(o) {
+  if (!o.lowered) return o;
+  const { lowered, offerId, ...rest } = o;
+  return {
+    ...rest, lines: o.lines.map(({ price, amount, ...l }) => l),
+    subtotal: o.total, deliveryFee: 0, discount: 0, offerTitle: null,
+    payments: o.payments.filter((p) => p.amount > 0).map(({ returned, ...p }) => p),
+  };
 }
 
 export function setStatus(db, order, status, userId) {
@@ -333,10 +379,9 @@ export function deleteOrder(db, orderId, userId) {
 /** SQL: this payment (p) belongs to an order that hasn't been deleted. */
 export const LIVE_PAYMENT = 'NOT EXISTS (SELECT 1 FROM orders d WHERE d.id = p.order_id AND d.deleted_at IS NOT NULL)';
 
-/** What an employee may see about an order: the work, not the money. */
 /** What an employee sees of an order: everything needed to do the work and collect payment. */
 export function employeeView(o) {
-  return o;
+  return billFor(o);
 }
 
 export const EXPENSE_CATEGORIES = ['Rent', 'Water', 'Electricity', 'Detergent and supplies', 'Salaries', 'Transport', 'Repairs and machines', 'Other'];
@@ -402,8 +447,8 @@ export function listView(o) {
 }
 
 /** SQL that works out an order's balance, so unpaid orders can be found without loading every order. */
-export const BALANCE_SQL = `(MAX(0, COALESCE((SELECT SUM(CAST(ROUND(l.price * l.qty) AS INTEGER)) FROM order_lines l WHERE l.order_id = o.id), 0)
-  + o.delivery_fee - o.discount) - COALESCE((SELECT SUM(p.amount) FROM payments p WHERE p.order_id = o.id), 0))`;
+export const BALANCE_SQL = `(COALESCE(o.final_price, MAX(0, COALESCE((SELECT SUM(CAST(ROUND(l.price * l.qty) AS INTEGER)) FROM order_lines l WHERE l.order_id = o.id), 0)
+  + o.delivery_fee - o.discount)) - COALESCE((SELECT SUM(p.amount - p.returned) FROM payments p WHERE p.order_id = o.id), 0))`;
 
 // ---------- M-Pesa codes ----------
 // Safaricom codes look like ULJ9T6KXUO: 10 capital letters and numbers, starting with a letter.
