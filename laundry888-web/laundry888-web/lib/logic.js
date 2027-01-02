@@ -190,10 +190,15 @@ export function readPieces(raw) {
 
 export function savePieces(db, orderId, counts, userId) {
   if (!counts) { db.prepare('DELETE FROM piece_counts WHERE order_id = ?').run(orderId); return; }
-  db.prepare(`INSERT INTO piece_counts (order_id, counts, counted_by, counted_at) VALUES (?, ?, ?, ?)
-    ON CONFLICT(order_id) DO UPDATE SET counts = excluded.counts, counted_by = excluded.counted_by, counted_at = excluded.counted_at`)
+  db.prepare(`INSERT INTO piece_counts (order_id, counts, counted_by, counted_at, first_counted_at) VALUES (?1, ?2, ?3, ?4, ?4)
+    ON CONFLICT(order_id) DO UPDATE SET counts = excluded.counts, counted_by = excluded.counted_by, counted_at = excluded.counted_at,
+      first_counted_at = COALESCE(first_counted_at, counted_at)`)
     .run(orderId, JSON.stringify(counts), userId, nowIso());
 }
+
+/** First counted comes first, as that is the order clothes go on the line. Orders not counted yet go last, oldest first.
+ *  Counts saved before first_counted_at existed only have counted_at. */
+export const COUNTED_FIRST_SQL = `(SELECT COALESCE(k.first_counted_at, k.counted_at) FROM piece_counts k WHERE k.order_id = o.id) ASC NULLS LAST, o.created_at ASC`;
 
 /** What a customer may see about their own order (no staff names). */
 // Plain words for customers; the shop's own words (Spotting, En route...) stay on the staff side.

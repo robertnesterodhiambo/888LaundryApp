@@ -671,3 +671,26 @@ test('pricing a weigh-later order through Edit keeps the promo discount', async 
   await edit(0); // the owner can still remove it afterwards
   assert.equal((await owner(`/api/staff/orders/${number}`)).data.order.discount, 0);
 });
+
+test('employees see orders in progress with the first counted on top', async () => {
+  const s = await staffLogin(), owner = await staffLogin('owner', 'Owner-pass-123');
+  const [a, b, c, d] = ['Aa', 'Bb', 'Cc', 'Dd'].map((x) => `Line ${x}`);
+  const num = {};
+  for (const [i, name] of [a, b, c, d].entries()) {
+    const r = await owner('/api/staff/orders', { method: 'POST', body: { name, phone: `070555000${i}`, service: 'drop', items: { [priceId('Basket')]: 1 } } });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    num[name] = r.data.number;
+  }
+  const pause = () => new Promise((r) => setTimeout(r, 5)); // so each count gets its own time
+  const count = async (name, shirts) => { await pause(); assert.equal((await s(`/api/staff/orders/${num[name]}/pieces`, { method: 'PUT', body: { pieces: { shirts } } })).status, 200); };
+  const names = async (who) => (await who('/api/staff/orders?filter=active&q=Line')).data.orders.map((o) => o.customer.name);
+  await count(c, 3); await count(a, 4); await count(d, 5);
+  assert.deepEqual(await names(s), [c, a, d, b]); // b isn't counted yet
+  await count(c, 6); // a correction keeps its place
+  assert.deepEqual(await names(s), [c, a, d, b]);
+  // A count saved by an older version of the app keeps its place too, even when corrected.
+  db.prepare('UPDATE piece_counts SET first_counted_at = NULL WHERE order_id = (SELECT id FROM orders WHERE number = ?)').run(num[a]);
+  await count(a, 7);
+  assert.deepEqual(await names(s), [c, a, d, b]);
+  assert.deepEqual(await names(owner), [a, b, c, d]); // the owner's list stays in the order received
+});

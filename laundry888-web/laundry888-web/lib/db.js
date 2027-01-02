@@ -32,6 +32,8 @@ function migrate(db) {
   const ocols = db.prepare('PRAGMA table_info(orders)').all().map((c) => c.name);
   if (!ocols.includes('weigh_later')) db.exec('ALTER TABLE orders ADD COLUMN weigh_later INTEGER NOT NULL DEFAULT 0');
   if (!ocols.includes('priced_at')) db.exec('ALTER TABLE orders ADD COLUMN priced_at TEXT');
+  const pcols = db.prepare('PRAGMA table_info(piece_counts)').all().map((c) => c.name);
+  if (!pcols.includes('first_counted_at')) db.exec('ALTER TABLE piece_counts ADD COLUMN first_counted_at TEXT');
 }
 
 export function seedPrices(db) {
