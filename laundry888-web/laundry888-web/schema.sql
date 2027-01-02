@@ -88,7 +88,9 @@ CREATE TABLE IF NOT EXISTS orders (
   created_at   TEXT    NOT NULL,
   updated_at   TEXT    NOT NULL,
   deleted_at   TEXT,                                 -- set = deleted by the owner: archived, shown only under Deleted orders
-  deleted_by   INTEGER REFERENCES users(id) ON DELETE SET NULL
+  deleted_by   INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  receipt_no   INTEGER,                              -- 1, 2, 3...: given when a receipt is first printed, never changed or reused
+  receipt_at   TEXT                                  -- when that first receipt was printed
 );
 CREATE INDEX IF NOT EXISTS orders_status ON orders(status);
 CREATE INDEX IF NOT EXISTS orders_customer ON orders(customer_id);

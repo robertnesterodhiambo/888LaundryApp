@@ -4,6 +4,7 @@ import {
   showErrors, clearErrors, toast, estimate, itemRowsHtml, readItems, icon, logoHtml, logout, emptyHtml,
   pieceInputsHtml, readPieceInputs, pieceTotal, piecesChipsHtml, slotsFor, firstOpenDay, timeLabel, mpesaBox,
 } from './common.js';
+import { receiptHtml } from './receipt.js';
 import { glide, holdToConfirm, openMenu, skeleton, withProgress } from './motion.js';
 
 const nowLocal = () => new Date(Date.now() + 3 * 3600e3).toISOString().slice(0, 16); // shop time (Nairobi)
@@ -267,7 +268,15 @@ async function orderView(number) {
     try { await api('/owner/orders/' + encodeURIComponent(o.number), { method: 'DELETE' }); toast(`Order ${o.number} deleted.`); location.hash = 'orders'; }
     catch (e) { toast(e.message); }
   }, 'Keep holding to delete');
-  $('#print')?.addEventListener('click', () => { $('#receipt').innerHTML = receiptHtml(o); window.print(); });
+  $('#print')?.addEventListener('click', async (e) => {
+    const b = e.currentTarget;
+    b.disabled = true; // a double tap must not open two print windows
+    try {
+      const r = await api(`/staff/orders/${encodeURIComponent(o.number)}/receipt`, { method: 'POST' });
+      $('#receipt').innerHTML = receiptHtml(r.order, r.receipt, pub.business);
+      window.print();
+    } catch (err) { toast(err.message); } finally { b.disabled = false; }
+  });
   const pay = $('#pay');
   if (pay) mpesaBox(pay.code, pay.amount);
   pay?.addEventListener('submit', async (e) => {
@@ -277,18 +286,6 @@ async function orderView(number) {
       toast(`Payment of ${ksh(pay.amount.value)} recorded.`); orderView(number);
     } catch (err) { showErrors(pay, err); }
   });
-}
-
-function receiptHtml(o) {
-  const r = (a, b) => `<tr><td>${a}</td><td style="text-align:right">${b}</td></tr>`;
-  return `<div class="c"><h3>888 Laundry Mart</h3>Zimmerman, Nairobi · 0769 404 327</div><hr>
-    <table style="width:100%">${r('Order', esc(o.number))}${r('Date', esc(fmtTime(o.createdAt)))}${r('Customer', esc(o.customer.name))}${r('Phone', esc(o.customer.phone))}</table><hr>
-    <table style="width:100%">${o.lines.map((l) => r(esc(lineText(l)), ksh(l.amount))).join('')}
-    ${o.deliveryFee ? r('Delivery', ksh(o.deliveryFee)) : ''}${o.discount ? r('Discount', '-' + ksh(o.discount)) : ''}</table><hr>
-    ${o.pieces ? `<b>Pieces received (${o.pieces.total})</b><table style="width:100%">${o.pieces.list.map((p) => r(esc(p.label), esc(p.qty))).join('')}</table><hr>` : ''}
-    <table style="width:100%">${r('<b>Total</b>', `<b>${ksh(o.total)}</b>`)}${r('Paid', ksh(o.paid))}${r('<b>Balance</b>', `<b>${ksh(o.balance)}</b>`)}</table>
-    ${o.payments.length ? `<table style="width:100%">${o.payments.map((p) => r(`${p.method === 'mpesa' ? 'M-Pesa ' + esc(p.code) : 'Cash'}<br>Confirmed by ${esc(p.by || '—')}`, ksh(p.amount))).join('')}</table>` : ''}<hr>
-    <div class="c">Track your order at<br><b>${esc(location.host)}/track</b><br>with order number ${esc(o.number)} and your phone.<br>Questions? 0769 404 327<br>Thank you!</div>`;
 }
 
 // ---------------- new / edit order ----------------
@@ -767,6 +764,6 @@ function deletedOrder(o) {
 
 // Start once everything above is defined.
 if (me.user && me.user.role !== 'customer') {
-  addEventListener('hashchange', route);
+  addEventListener('hashchange', () => { $('#receipt').replaceChildren(); route(); }); // an old receipt must not print from another page
   route();
 }

@@ -796,3 +796,24 @@ test('deleted orders open only for the owner with the Root_Admin login, on that 
   assert.equal(tries.filter((r) => r.status === 400).length, 5);
   assert.equal((await unlock(owner, 'test-root-2')).status, 429);
 });
+
+test('a receipt gets its own number on the first print and keeps it', async () => {
+  const owner = await staffLogin('owner', 'Owner-pass-123'), jane = await staffLogin();
+  const make = async (phone) => (await owner('/api/staff/orders', { method: 'POST', body: { name: 'Rita', phone, service: 'drop', items: { [priceId('Basket')]: 1 } } })).data.number;
+  const print = (b, n) => b(`/api/staff/orders/${n}/receipt`, { method: 'POST' });
+  const a = await make('0711000801'), c = await make('0711000802'), d = await make('0711000803');
+  const first = (await print(jane, c)).data;
+  assert.equal(first.receipt.number, 'RCT-00001');
+  assert.equal((await print(owner, a)).data.receipt.number, 'RCT-00002');
+  // Printing again after a payment: same number and date, new balance.
+  await jane(`/api/staff/orders/${c}/payments`, { method: 'POST', body: { amount: 200, method: 'cash' } });
+  const again = (await print(owner, c)).data;
+  assert.deepEqual(again.receipt, first.receipt);
+  assert.equal(again.order.balance, 400);
+  // A deleted order can't be printed, and its receipt number is never used again.
+  await owner(`/api/owner/orders/${a}`, { method: 'DELETE' });
+  assert.equal((await print(owner, a)).status, 404);
+  assert.equal((await print(owner, d)).data.receipt.number, 'RCT-00003');
+  assert.equal((await print(await customer('0711000804', 'Cara'), c)).status, 403);
+  assert.equal((await print(browser(), c)).status, 401);
+});

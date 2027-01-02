@@ -341,6 +341,16 @@ export function employeeView(o) {
 
 export const EXPENSE_CATEGORIES = ['Rent', 'Water', 'Electricity', 'Detergent and supplies', 'Salaries', 'Transport', 'Repairs and machines', 'Other'];
 
+/** The order's receipt number, like RCT-00042. Given on the first print; printing again keeps the same one. */
+export function issueReceipt(db, orderId) {
+  return tx(db, () => {
+    db.prepare(`UPDATE orders SET receipt_no = (SELECT COALESCE(MAX(receipt_no), 0) + 1 FROM orders), receipt_at = ?
+      WHERE id = ? AND receipt_no IS NULL`).run(nowIso(), orderId);
+    const r = db.prepare('SELECT receipt_no, receipt_at FROM orders WHERE id = ?').get(orderId);
+    return { number: 'RCT-' + String(r.receipt_no).padStart(5, '0'), at: r.receipt_at };
+  });
+}
+
 /** A customer code name: letters, numbers, spaces and - . _ ; up to 30 characters. '' clears it. */
 export function cleanCode(raw) {
   const c = String(raw ?? '').trim().replace(/\s+/g, ' ');
