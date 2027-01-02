@@ -68,7 +68,10 @@
             <label>Phone number<input name="phone" data-field="phone" type="tel" inputmode="tel" autocomplete="tel" placeholder="07..."></label>
           </div>
           <div class="fields">
-            <label class="full">Pickup location<input name="location" data-field="location" placeholder="Estate, building, house number" required></label>
+            <label class="full">Pickup location<input name="location" data-field="location" placeholder="Estate, street or landmark" autocomplete="street-address" required></label>
+            <label class="full">House or building<input name="house" data-field="house" maxlength="40" placeholder="Name or number" required></label>
+            <label>Floor<input name="floor" data-field="floor" maxlength="20" placeholder="Leave empty if none"></label>
+            <label>Door number<input name="door" data-field="door" maxlength="20" placeholder="Leave empty if none"></label>
             <label>Pickup date<input name="pickupDate" data-field="pickupDate" type="date" required></label>
             <label>Pickup time<select name="pickupTime" data-field="pickupTime" required></select></label>
             <p class="small muted full" id="hours-note" style="margin:0"></p>
