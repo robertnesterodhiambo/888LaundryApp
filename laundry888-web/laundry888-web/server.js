@@ -6,7 +6,8 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openDb, seedPrices } from './lib/db.js';
 import { mailerFromEnv } from './lib/mail.js';
-import { smsFromEnv, deliveryText, ownerText, addressParts } from './lib/sms.js';
+import { smsFromEnv, deliveryText, deliveryAddress, ownerText, addressParts } from './lib/sms.js';
+import { whatsappFromEnv, TEMPLATES } from './lib/whatsapp.js';
 import { startBackups, snapshot, backupAllowed } from './lib/backup.js';
 import {
   BUSINESS, normalizePhone, validPhone, nairobiDate, nowIso, STATUSES, CLOSED,
@@ -79,8 +80,9 @@ const subtotalOf = (qs) => qs.reduce((a, { price, qty }) => a + Math.round(price
 const TEXTED_ORDERS_A_DAY = 100; // fake bookings must not be able to use up the SMS credit
 
 /** sendMail sends the password codes; null = no mailbox set up, so customers call the shop instead.
- *  sendSms sends the texts about new orders; null = no SMS account set up, so none are sent. */
-export function createApp(db, { sendMail = null, sendSms = null } = {}) {
+ *  sendSms sends the texts about new orders; null = no SMS account set up, so none are sent.
+ *  whatsapp is the WhatsApp client; it is used once the owner has set it up and WhatsApp has approved the messages. */
+export function createApp(db, { sendMail = null, sendSms = null, whatsapp = null, recheckAfter = [60_000, 300_000] } = {}) {
   const app = express();
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
@@ -118,6 +120,51 @@ export function createApp(db, { sendMail = null, sendSms = null } = {}) {
     try { saveSetting('sms_last_' + who, JSON.stringify({ at: nowIso(), problem })); } catch (e) { console.error(e); }
     return problem;
   }
+  // ---------- WhatsApp ----------
+  const waState = () => JSON.parse(setting('whatsapp') || 'null');
+  const saveWa = (state) => { saveSetting('whatsapp', JSON.stringify(state)); return state; };
+  const waLast = (who, problem) => saveSetting('wa_last_' + who, JSON.stringify({ at: nowIso(), problem }));
+  /** Sends one WhatsApp message. Never throws. Returns '' if it was accepted, else the problem. */
+  async function whatsappTo(who, key, phone, params) {
+    let problem = '';
+    try {
+      let state = waState();
+      // Not approved when last seen: look again, so messages start by themselves once WhatsApp approves them.
+      if (state.templates[key]?.status !== 'APPROVED') state = saveWa(await whatsapp.refresh(state));
+      if (state.templates[key]?.status !== 'APPROVED') throw new Error("WhatsApp hasn't approved this message yet");
+      await whatsapp.send(state, key, phone, params);
+    } catch (e) { problem = e.message; console.error(`WhatsApp to ${who} not sent:`, problem); }
+    try { waLast(who, problem); } catch (e) { console.error(e); }
+    return problem;
+  }
+  /** A new online pickup: WhatsApp if it works, otherwise a text, so a pickup is never missed. */
+  async function tellDelivery({ number, when, address }) {
+    const phone = setting(PHONE_SETTING.delivery);
+    if (!phone) return;
+    const sms = () => textTo('delivery', deliveryText({ number, when, address }));
+    if (!whatsapp || !waState()) return sms();
+    const since = Date.now();
+    if (await whatsappTo('delivery', 'pickup', phone, [when.replaceAll(',', ''), number, deliveryAddress(address)])) return sms();
+    // Accepted isn't delivered: a phone without WhatsApp is only reported a little later.
+    for (const ms of recheckAfter) {
+      await new Promise((r) => setTimeout(r, ms).unref());
+      if (await whatsapp.failed(waState(), phone, since).catch(() => false)) {
+        waLast('delivery', "it couldn't be delivered to this phone, so a text was sent instead");
+        return sms();
+      }
+    }
+  }
+  /** Tells the customer once, the first time the order is Ready. Returns what staff should know, or '' when WhatsApp isn't used. */
+  function tellReady(o) {
+    if (!whatsapp || !waState()) return '';
+    if (db.prepare("SELECT COUNT(*) n FROM status_events WHERE order_id = ? AND status = 'ready'").get(o.id).n > 1) return '';
+    if (!db.prepare('SELECT wants_whatsapp w FROM customers WHERE id = ?').get(o.customer.id).w) return "The customer hasn't agreed to WhatsApp messages, so call them.";
+    whatsappTo('customer', o.service === 'delivery' ? 'ready_delivery' : 'ready_shop', o.customer.phone, [o.customer.name.split(' ')[0], o.number]);
+    return 'Telling the customer on WhatsApp.';
+  }
+  /** Only a clear yes or no changes what the customer agreed to; pages without the tick box send neither. */
+  const saveConsent = (customerId, v) => { if (typeof v === 'boolean') db.prepare('UPDATE customers SET wants_whatsapp = ? WHERE id = ?').run(v ? 1 : 0, customerId); };
+
   let texted = { day: '', n: 0 };
   /** Runs after the answer is sent, so a slow or failed text can't hold up or lose an order.
    *  by = the employee who added it: those go to the owner only, because many of those customers are at the shop. */
@@ -126,7 +173,7 @@ export function createApp(db, { sendMail = null, sendSms = null } = {}) {
       if (texted.day !== nairobiDate()) texted = { day: nairobiDate(), n: 0 };
       if (!by && ++texted.n > TEXTED_ORDERS_A_DAY) return console.error(`No text for order ${number}: more than ${TEXTED_ORDERS_A_DAY} online orders today.`);
       const o = loadOrder(db, 'o.number = ?', number);
-      if (!by) textTo('delivery', deliveryText({ number, when: localWords(o.pickupAt), address }));
+      if (!by) tellDelivery({ number, when: localWords(o.pickupAt), address }).catch((e) => console.error(e));
       textTo('owner', ownerText({
         number, by, name: o.customer.name, phone: o.customer.phone,
         when: o.pickupAt && localWords(o.pickupAt), address: o.service === 'delivery' ? address : null,
@@ -142,6 +189,7 @@ export function createApp(db, { sendMail = null, sendSms = null } = {}) {
       business: { ...BUSINESS, hours: HOURS, hoursText: HOURS_TEXT },
       now: nairobiNowLocal(),
       resetByEmail: !!sendMail,
+      whatsapp: !!whatsapp && !!waState(),
       prices: activePrices().map(priceDto),
       offers: offers.filter((o) => member || !o.members_only).map(publicOffer),
       memberOffers: member ? 0 : offers.filter((o) => o.members_only).length,
@@ -151,10 +199,10 @@ export function createApp(db, { sendMail = null, sendSms = null } = {}) {
   api.get('/me', (req, res) => {
     if (!req.user) return res.json({ user: null });
     const u = req.user;
-    const customer = u.customer_id ? db.prepare('SELECT id, name, phone, location, address, wants_offers FROM customers WHERE id = ?').get(u.customer_id) : null;
+    const customer = u.customer_id ? db.prepare('SELECT id, name, phone, location, address, wants_offers, wants_whatsapp FROM customers WHERE id = ?').get(u.customer_id) : null;
     res.json({
       user: { name: u.name, username: u.username, role: u.role, email: db.prepare('SELECT email FROM users WHERE id = ?').get(u.id).email },
-      customer: customer && { name: customer.name, phone: customer.phone, location: customer.location, address: savedAddress(customer), wantsOffers: !!customer.wants_offers },
+      customer: customer && { name: customer.name, phone: customer.phone, location: customer.location, address: savedAddress(customer), wantsOffers: !!customer.wants_offers, wantsWhatsapp: !!customer.wants_whatsapp },
     });
   });
 
@@ -323,6 +371,7 @@ export function createApp(db, { sendMail = null, sendSms = null } = {}) {
   api.post('/my/orders', requireCustomer, (req, res) => {
     const d = readBooking(req.body, true);
     db.prepare('UPDATE customers SET location = ?, address = ? WHERE id = ?').run(d.location, JSON.stringify(d.address), req.user.customer_id);
+    saveConsent(req.user.customer_id, req.body.wantsWhatsapp);
     const number = createOrder(db, { customerId: req.user.customer_id, service: 'delivery', userId: req.user.id, source: 'online', ...d });
     res.status(201).json({ number });
     textNewOrder(number, d.address);
@@ -346,6 +395,7 @@ export function createApp(db, { sendMail = null, sendSms = null } = {}) {
     let c = db.prepare('SELECT id FROM customers WHERE phone = ? AND user_id IS NULL ORDER BY id DESC').get(phone);
     if (c) db.prepare('UPDATE customers SET name = ?, location = ? WHERE id = ?').run(name, d.location, c.id);
     else c = { id: Number(db.prepare('INSERT INTO customers (name, phone, location) VALUES (?, ?, ?)').run(name, phone, d.location).lastInsertRowid) };
+    saveConsent(c.id, req.body.wantsWhatsapp);
     noteFail(ipKey, HOUR); noteFail(phoneKey, DAY); // counts bookings, to stop spam
     const number = createOrder(db, { customerId: c.id, service: 'delivery', source: 'online', ...d });
     // Remember on this phone that the guest made this booking, so a new account can keep it.
@@ -418,6 +468,7 @@ export function createApp(db, { sendMail = null, sendSms = null } = {}) {
     if (!name) throw new Bad('Enter your name.', 'name');
     db.prepare('UPDATE customers SET name = ?, location = ?, wants_offers = ? WHERE id = ?')
       .run(name, text(req.body.location), req.body.wantsOffers ? 1 : 0, req.user.customer_id);
+    saveConsent(req.user.customer_id, req.body.wantsWhatsapp);
     db.prepare('UPDATE users SET name = ? WHERE id = ?').run(name, req.user.id);
     res.json({ ok: true });
   });
@@ -519,6 +570,7 @@ export function createApp(db, { sendMail = null, sendSms = null } = {}) {
     const number = createOrder(db, { customerId: c.id, ...d, userId: req.user.id, source: 'staff', payment });
     if (pieces) savePieces(db, db.prepare('SELECT id FROM orders WHERE number = ?').get(number).id, pieces, req.user.id);
     res.status(201).json({ number });
+    if (req.body.wantsWhatsapp === true) saveConsent(c.id, true); // not ticked = not asked, so an earlier yes stays
     if (!isOwner(req)) textNewOrder(number, { place: d.location }, req.user.name);
   });
 
@@ -625,7 +677,8 @@ export function createApp(db, { sendMail = null, sendSms = null } = {}) {
       throw new Bad('Weigh and price this order first: enter the kilos and items in "Weigh and price", then continue.', 'status');
     setStatus(db, o, target, req.user.id);
     const after = loadOrder(db, 'o.id = ?', o.id);
-    res.json({ order: notForEmployee(req, after) ? null : shown(req, after), finished: after.closed });
+    const told = target === 'ready' && o.status !== 'ready' ? tellReady(after) : '';
+    res.json({ order: notForEmployee(req, after) ? null : shown(req, after), finished: after.closed, told });
   });
 
   // Owner and employees can record payments. Whoever is logged in is saved as "Confirmed by", and can't change it later.
@@ -758,11 +811,11 @@ export function createApp(db, { sendMail = null, sendSms = null } = {}) {
     const where = ['1=1'], args = [];
     if (req.query.offers === '1') where.push('c.wants_offers = 1');
     if (q) { where.push('(c.name LIKE ? OR c.phone LIKE ? OR c.code LIKE ?)'); args.push(`%${q}%`, `%${q}%`, `%${q}%`); }
-    const rows = db.prepare(`SELECT c.id, c.name, c.phone, c.code, c.location, c.wants_offers, c.user_id IS NOT NULL AS has_account,
+    const rows = db.prepare(`SELECT c.id, c.name, c.phone, c.code, c.location, c.wants_offers, c.wants_whatsapp, c.user_id IS NOT NULL AS has_account,
         (SELECT COUNT(*) FROM orders o WHERE o.customer_id = c.id AND o.deleted_at IS NULL) AS orders
       FROM customers c WHERE ${where.join(' AND ')} ORDER BY c.name LIMIT 500`).all(...args);
     res.json({
-      customers: rows.map((r) => ({ id: r.id, name: r.name, phone: r.phone, code: r.code, location: r.location, wantsOffers: !!r.wants_offers, hasAccount: !!r.has_account, orders: r.orders })),
+      customers: rows.map((r) => ({ id: r.id, name: r.name, phone: r.phone, code: r.code, location: r.location, wantsOffers: !!r.wants_offers, wantsWhatsapp: !!r.wants_whatsapp, hasAccount: !!r.has_account, orders: r.orders })),
       withAccounts: db.prepare('SELECT COUNT(*) n FROM customers WHERE user_id IS NOT NULL').get().n,
       optedIn: db.prepare('SELECT COUNT(*) n FROM customers WHERE wants_offers = 1').get().n,
     });
@@ -780,7 +833,7 @@ export function createApp(db, { sendMail = null, sendSms = null } = {}) {
     const c = readCustomer(req.body);
     if (db.prepare('SELECT 1 FROM customers WHERE phone = ?').get(c.phone)) throw new Bad('A customer with this phone number is already on the list.', 'phone');
     if (codeTaken(c.code)) throw new Bad('Another customer already has this code.', 'code');
-    db.prepare('INSERT INTO customers (name, phone, location, wants_offers, code) VALUES (?, ?, ?, ?, ?)').run(c.name, c.phone, c.location, c.wantsOffers, c.code);
+    saveConsent(db.prepare('INSERT INTO customers (name, phone, location, wants_offers, code) VALUES (?, ?, ?, ?, ?)').run(c.name, c.phone, c.location, c.wantsOffers, c.code).lastInsertRowid, req.body.wantsWhatsapp);
     res.status(201).json({ ok: true });
   });
   owner.put('/customers/:id', (req, res) => {
@@ -792,6 +845,7 @@ export function createApp(db, { sendMail = null, sendSms = null } = {}) {
     if (phone !== cur.phone && db.prepare('SELECT 1 FROM customers WHERE phone = ? AND id <> ?').get(phone, cur.id)) throw new Bad('Another customer already uses this phone number.', 'phone');
     if (codeTaken(c.code, cur.id)) throw new Bad('Another customer already has this code.', 'code');
     db.prepare('UPDATE customers SET name = ?, phone = ?, location = ?, wants_offers = ?, code = ? WHERE id = ?').run(c.name, phone, c.location, c.wantsOffers, c.code, cur.id);
+    saveConsent(cur.id, req.body.wantsWhatsapp);
     if (cur.user_id) db.prepare('UPDATE users SET name = ? WHERE id = ?').run(c.name, cur.user_id);
     res.json({ ok: true });
   });
@@ -809,7 +863,35 @@ export function createApp(db, { sendMail = null, sendSms = null } = {}) {
   });
 
   // ---- texts about new orders ----
+  const waDto = () => {
+    const state = waState();
+    return {
+      ready: !!whatsapp, on: !!state, shared: state?.shared, price: state?.price,
+      messages: state && Object.entries(TEMPLATES).map(([key, t]) => ({ key, label: t.label, body: t.body.replace(/{{(\d)}}/g, (_, i) => t.examples[i - 1]), status: state.templates[key]?.status ?? 'MISSING', reason: state.templates[key]?.reason })),
+      last: Object.fromEntries(['delivery', 'customer'].map((w) => [w, JSON.parse(setting('wa_last_' + w) || 'null')])),
+    };
+  };
+  /** Runs one of the owner's WhatsApp buttons and shows the company's own reason if it fails. */
+  const waAction = (fn) => async (req, res) => {
+    if (!whatsapp) throw new Bad("The Mobile Sasa account isn't set up yet (SMS_TOKEN).");
+    try { await fn(req); } catch (e) {
+      if (e instanceof Bad) throw e;
+      return res.status(502).json({ error: `That didn't work: ${e.message}.` });
+    }
+    res.json(textsDto());
+  };
+  owner.post('/whatsapp/setup', waAction(async () => saveWa(await whatsapp.setup())));
+  owner.post('/whatsapp/refresh', waAction(async () => { if (waState()) saveWa(await whatsapp.refresh(waState())); }));
+  owner.post('/whatsapp/off', waAction(async () => saveSetting('whatsapp', 'null')));
+  owner.post('/whatsapp/test', waAction(async () => {
+    const phone = setting(PHONE_SETTING.delivery);
+    if (!phone) throw new Bad('Save a phone number first.', 'deliveryPhone');
+    if (!waState()) throw new Bad("WhatsApp isn't set up yet.");
+    const problem = await whatsappTo('delivery', 'pickup', phone, ['TEST, nothing to collect', 'TEST', BUSINESS.location]);
+    if (problem) throw new Error(problem);
+  }));
   const textsDto = () => ({
+    whatsapp: waDto(),
     ready: !!sendSms, ownerPhone: setting(PHONE_SETTING.owner), deliveryPhone: setting(PHONE_SETTING.delivery),
     last: Object.fromEntries(Object.keys(PHONE_SETTING).map((w) => [w, JSON.parse(setting('sms_last_' + w) || 'null')])),
   });
@@ -819,7 +901,7 @@ export function createApp(db, { sendMail = null, sendSms = null } = {}) {
     for (const [who, p] of Object.entries(phones)) // empty = no texts to that person
       if (!validPhone(p) && String(req.body[who + 'Phone'] ?? '').trim()) throw new Bad('Enter a Kenyan mobile number, like 0712 345 678.', who + 'Phone');
     for (const [who, p] of Object.entries(phones)) {
-      if (p !== setting(PHONE_SETTING[who])) saveSetting('sms_last_' + who, 'null');
+      if (p !== setting(PHONE_SETTING[who])) for (const k of ['sms_last_', 'wa_last_']) saveSetting(k + who, 'null');
       saveSetting(PHONE_SETTING[who], p);
     }
     res.json(textsDto());
@@ -1002,7 +1084,7 @@ export async function start() {
   const port = Number(process.env.PORT) || 3000;
   const sendMail = mailerFromEnv();
   const sendSms = smsFromEnv();
-  return createApp(db, { sendMail, sendSms }).listen(port, () => {
+  return createApp(db, { sendMail, sendSms, whatsapp: whatsappFromEnv() }).listen(port, () => {
     console.log(`${BUSINESS.name} is running: http://localhost:${port}`);
     if (!hasOwner) console.log('No owner login yet. Stop the server and run: npm run setup');
     if (!sendMail) console.log("Password codes can't be emailed yet: add SMTP_HOST, SMTP_USER and SMTP_PASS, then restart.");

@@ -1,4 +1,4 @@
-// Texts about new orders. Online orders: one to the delivery person, one to the owner. Orders added by employees: the owner only.
+// Texts about new orders. Online orders: one to the owner, and one to the delivery person unless WhatsApp reached them. Orders added by employees: the owner only.
 // Sent through Mobile Sasa (docs.mobilesasa.com), set with the SMS_ settings. Another company only needs a new smsFromEnv.
 const MAX = 160; // a longer text is charged as two
 const SITE = '888laundrymart.co.ke';
@@ -62,6 +62,9 @@ export function deliveryText({ number, when, address }) {
   const start = `Pickup ${plain(when).replaceAll(',', '')}, order ${number}: `;
   return start + fitAddress(address, MAX - start.length, noPhones);
 }
+
+/** The same address for the delivery person's WhatsApp message, which has no 160 limit. */
+export const deliveryAddress = (address) => fitAddress(address, 200, noPhones);
 
 /** by = the employee who added the order, or empty for an online one. Without a pickup it came to the shop. */
 export function ownerText({ number, name, phone, when, address, by = '' }) {

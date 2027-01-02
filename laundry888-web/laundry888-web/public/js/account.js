@@ -42,11 +42,14 @@ const pf = $('#profile');
 pf.name.value = c.name || '';
 pf.location.value = c.location || '';
 pf.wantsOffers.checked = !!c.wantsOffers;
+pf.wantsWhatsapp.checked = !!c.wantsWhatsapp;
+const { whatsapp } = await api('/public');
+$('#wa-box').hidden = !whatsapp;
 pf.addEventListener('submit', async (e) => {
   e.preventDefault();
   clearErrors(pf);
   try {
-    await api('/my/profile', { method: 'PATCH', body: { name: pf.name.value, location: pf.location.value, wantsOffers: pf.wantsOffers.checked } });
+    await api('/my/profile', { method: 'PATCH', body: { name: pf.name.value, location: pf.location.value, wantsOffers: pf.wantsOffers.checked, ...(whatsapp ? { wantsWhatsapp: pf.wantsWhatsapp.checked } : {}) } });
     toast('Your details are saved.');
   } catch (err) { showErrors(pf, err); }
 });

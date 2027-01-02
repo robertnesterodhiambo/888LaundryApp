@@ -5,17 +5,39 @@ import { openDb, seedPrices } from '../lib/db.js';
 import { hashPassword, ensureRootAdmin } from '../lib/auth.js';
 import { createApp } from '../server.js';
 import { smsFromEnv, deliveryText, ownerText } from '../lib/sms.js';
+import { whatsappFromEnv, TEMPLATES } from '../lib/whatsapp.js';
 import { nairobiDate, slotProblem, loadOrder } from '../lib/logic.js';
 
 let server, base, db, mailDown = false, smsDown = false;
 const mails = [], texts = [];
+// A stand-in for Mobile Sasa's WhatsApp API, with the answers its documentation shows.
+const wa = { joined: false, templates: [], sent: [], failed: [], approve: 'PENDING', refuse: '', forbid: false };
+async function waApi(url, { method, body }) {
+  const path = url.split('/whatsapp')[1].split('?')[0], b = body && JSON.parse(body);
+  const ok = (data, status = 200) => new Response(JSON.stringify({ success: true, data }), { status });
+  if (wa.forbid) return new Response('{"success":false,"error":"Forbidden"}', { status: 403 });
+  if (path === '/platform') return ok({ available: true, joined: wa.joined });
+  if (path === '/platform/join') { wa.joined = true; return ok({}); }
+  if (path === '/accounts') return ok({ accounts: wa.joined ? [{ uuid: 'acc', is_platform: true, granted: true, status: true }] : [] });
+  if (path === '/pricing') return ok({ utility: 2.5 });
+  if (path === '/accounts/acc/templates' && method === 'POST') { wa.templates.push({ uuid: 't' + wa.templates.length, mine: true, ...b }); return ok({ status: 'PENDING' }, 201); }
+  if (path === '/accounts/acc/templates') return ok({ templates: wa.templates.map((t) => ({ ...t, status: wa.approve })) });
+  if (path === '/messages') return ok({ messages: wa.failed });
+  if (path === '/send') {
+    if (wa.refuse) return new Response(JSON.stringify({ success: false, error: wa.refuse }), { status: 422 });
+    wa.sent.push({ key: wa.templates.find((t) => t.uuid === b.template_uuid).display_name, to: b.recipients[0], params: b.params });
+    return ok({ accepted: 1, rejected: 0 });
+  }
+  throw new Error('unexpected ' + path);
+}
 before(async () => {
   db = openDb(':memory:');
   seedPrices(db);
   db.prepare("INSERT INTO users (username, password_hash, role, name) VALUES ('owner', ?, 'owner', 'Robert')").run(await hashPassword('Owner-pass-123'));
   db.prepare("INSERT INTO users (username, password_hash, role, name) VALUES ('jane', ?, 'staff', 'Jane')").run(await hashPassword('Jane-pass-123'));
   server = createApp(db, { sendMail: async (m) => { if (mailDown) throw new Error('down'); mails.push(m); },
-    sendSms: async (phone, message) => { if (smsDown) throw new Error('the SMS account has no credit left'); texts.push({ phone, message }); } }).listen(0);
+    sendSms: async (phone, message) => { if (smsDown) throw new Error('the SMS account has no credit left'); texts.push({ phone, message }); },
+    whatsapp: whatsappFromEnv({ SMS_TOKEN: 'mbs_x' }, waApi), recheckAfter: [20] }).listen(0);
   await new Promise((r) => server.once('listening', r));
   base = `http://127.0.0.1:${server.address().port}`;
 });
@@ -847,7 +869,7 @@ test('the owner lowers the final price; only the owner sees by how much, and the
     (await owner(`/api/staff/orders/${n}/receipt`, { method: 'POST' })).data.order];
   for (const o of seen) {
     assert.equal(o.total, 500);
-    assert.doesNotMatch(JSON.stringify(o), /lowered|returned|"price"|:(600|650|150|100|50)\b/);
+    assert.doesNotMatch(JSON.stringify(o), /lowered|returned|"price"|:(600|650|150|100|50)[,}\]]/);
   }
 
   // A page opened before the change can't record the old amount.
@@ -1080,4 +1102,82 @@ test('the SMS company: what is sent, and a refusal even with a 200 answer', asyn
   assert.deepEqual(JSON.parse(sent.body), { senderID: 'MOBILESASA', phone: '0711000001', message: 'hi' });
   answer = { status: false, responseCode: '0402', message: 'x' };
   await assert.rejects(send('0711000001', 'hi'), /no credit/);
+});
+
+test('WhatsApp: pickups go there once it works, with a text only when it does not; no customer details', async () => {
+  const owner = await staffLogin('owner', 'Owner-pass-123'), g = browser();
+  const settle = () => new Promise((r) => setTimeout(r, 90));
+  await owner('/api/owner/texts', { method: 'PUT', body: { ownerPhone: '0711000001', deliveryPhone: '0711000002' } });
+  let n = 0;
+  const bookOne = async () => {
+    texts.length = 0; wa.sent.length = 0;
+    const r = await g('/api/book', { method: 'POST', body: { name: 'Wambui', phone: '07130001' + String(++n).padStart(2, '0'), location: 'Zimmerman 0713000999', house: '4', floor: '', door: '9', pickupDate: tomorrow(), pickupTime: '11:30', items: { [priceId('Basket')]: 1 } } });
+    assert.equal(r.status, 201);
+    await settle();
+    return { number: r.data.number, sms: texts.filter((t) => t.phone === '0711000002').length, wa: wa.sent.length };
+  };
+  assert.equal((await g('/api/public')).data.whatsapp, false);
+  wa.forbid = true;
+  assert.match((await owner('/api/owner/whatsapp/setup', { method: 'POST' })).data.error, /isn't allowed to use WhatsApp/);
+  wa.forbid = false;
+  assert.equal((await owner('/api/owner/whatsapp/setup', { method: 'POST' })).status, 200);
+  const d = (await owner('/api/owner/whatsapp/setup', { method: 'POST' })).data.whatsapp; // pressing twice sends nothing twice
+  assert.equal(wa.templates.length, 3);
+  assert.deepEqual([d.on, d.shared, d.price, d.messages.map((m) => m.status).join()], [true, true, 2.5, 'PENDING,PENDING,PENDING']);
+
+  let r = await bookOne();
+  assert.deepEqual([r.sms, r.wa], [1, 0]); // not approved yet: text
+  wa.approve = 'APPROVED';
+  r = await bookOne();
+  assert.deepEqual([r.sms, r.wa], [0, 1]); // approved: WhatsApp only, without anyone pressing anything
+  assert.equal(wa.sent[0].to, '0711000002');
+  assert.match(wa.sent[0].params[0], /^\w+ \d+ \w+ 11:30$/);
+  assert.deepEqual(wa.sent[0].params.slice(1), [r.number, 'Zimmerman, house 4, door 9']);
+  assert.equal(texts.length, 1); // the owner's own text stays
+  wa.refuse = 'Insufficient balance for +254 711 000 002';
+  r = await bookOne();
+  assert.deepEqual([r.sms, r.wa], [1, 0]);
+  assert.equal((await owner('/api/owner/texts')).data.whatsapp.last.delivery.problem, 'Insufficient balance for (number)');
+  wa.refuse = '';
+  wa.failed = [{ status: 'failed', created_at: new Date(Date.now() + 1000).toISOString() }];
+  r = await bookOne();
+  assert.deepEqual([r.sms, r.wa], [1, 1]); // accepted, but never reached the phone
+  wa.failed = [];
+  const jane = await staffLogin();
+  assert.equal((await jane('/api/owner/whatsapp/off', { method: 'POST' })).status, 403);
+});
+
+test('WhatsApp: a customer who agreed is told once when the laundry is ready', async () => {
+  const jane = await staffLogin(), owner = await staffLogin('owner', 'Owner-pass-123');
+  const order = async (phone, extra) => {
+    const c = await customer(phone, 'Achieng Otieno');
+    const shop = { name: 'Achieng Otieno', phone, service: 'drop', items: { [priceId('Basket')]: 1 }, pieces: { shirts: 3 }, ...extra };
+    const { data } = await jane('/api/staff/orders', { method: 'POST', body: shop });
+    return { c, number: data.number };
+  };
+  const move = (number, body) => jane(`/api/staff/orders/${number}/status`, { method: 'POST', body });
+  const ready = { action: 'set', status: 'ready' };
+
+  const no = await order('0713000201');
+  wa.sent.length = 0;
+  let r = await move(no.number, ready);
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.match(r.data.told, /hasn't agreed/);
+  assert.equal(wa.sent.length, 0);
+
+  const yes = await order('0713000202', { wantsWhatsapp: true });
+  assert.equal((await yes.c('/api/me')).data.customer.wantsWhatsapp, true);
+  r = await move(yes.number, ready);
+  assert.match(r.data.told, /Telling the customer/);
+  await new Promise((f) => setTimeout(f, 30));
+  assert.deepEqual(wa.sent, [{ key: TEMPLATES.ready_shop.name, to: '0713000202', params: ['Achieng', yes.number] }]);
+  await move(yes.number, { action: 'back' });
+  assert.equal((await move(yes.number, ready)).data.told, '');
+  assert.equal(wa.sent.length, 1);
+
+  // Saying no under My details is kept, and booking from a page without the box doesn't change it.
+  await yes.c('/api/my/profile', { method: 'PATCH', body: { name: 'Achieng', location: 'Zimmerman', wantsWhatsapp: false } });
+  await book(yes.c);
+  assert.equal((await yes.c('/api/me')).data.customer.wantsWhatsapp, false);
+  assert.equal((await owner('/api/owner/customers?q=0713000202')).data.customers[0].wantsWhatsapp, false);
 });

@@ -226,6 +226,7 @@ async function orderView(number) {
     try {
       const r = await api(`/staff/orders/${encodeURIComponent(o.number)}/status`, { method: 'POST', body });
       if (!r.order) { toast(`Order ${o.number} is finished.`); location.hash = 'orders'; return; }
+      if (r.told) toast(r.told);
       orderView(number);
     }
     catch (e) { toast(e.message); }
@@ -378,6 +379,7 @@ async function orderFormView(number) {
           ${owner ? `<label class="deliv">Delivery fee (KSh)<input name="deliveryFee" data-field="deliveryFee" type="number" min="0" value="${o?.deliveryFee ?? 0}"></label>
           <label>Discount (KSh)<input name="discount" data-field="discount" type="number" min="0" value="${o?.discount ?? 0}"></label>` : ''}
           <label class="full">Notes<textarea name="notes" rows="2">${esc(o?.notes || '')}</textarea></label>
+          ${!o && pub.whatsapp ? '<label class="checkrow full"><input type="checkbox" name="wantsWhatsapp"> Customer agreed to a WhatsApp message when the laundry is ready</label>' : ''}
         </div>
         ${!o ? `<h3 style="margin-top:22px">Clothes count <span class="small muted" style="font-weight:500">(optional, you can count later)</span></h3>
         <div id="pcount">${pieceInputsHtml(kinds)}</div>` : ''}
@@ -452,6 +454,7 @@ async function orderFormView(number) {
       pickupAt: pickup.value(), deliverAt: delivery.value(), notes: f.notes.value, items: readItems(f),
       ...(owner ? { deliveryFee: f.deliveryFee.value, discount: f.discount.value } : {}),
       ...(o ? {} : { payAmount: f.payAmount.value, payMethod: f.payMethod.value, payCode: f.payCode.value }),
+      ...(f.wantsWhatsapp?.checked ? { wantsWhatsapp: true } : {}),
       ...(o ? {} : { pieces: readPieceInputs($('#pcount')) }),
     };
     try {
@@ -525,6 +528,7 @@ async function customersView() {
         <label>Code name (staff only)<input name="code" data-field="code" maxlength="30" placeholder="e.g. MAMA-JOY"></label>
         <label>Building or location<input name="location" placeholder="Estate, building, house number"></label>
         <label class="checkrow full"><input type="checkbox" name="wantsOffers"> Wants to hear about offers</label>
+        <label class="checkrow full"><input type="checkbox" name="wantsWhatsapp"> Agreed to WhatsApp messages about their orders</label>
       </div>
       <p class="row-btns" style="margin:8px 0 0"><button class="btn pri">Save customer</button><button class="btn" type="button" id="cust-cancel">Cancel</button></p>
     </form>
@@ -540,7 +544,7 @@ async function customersView() {
   const open = (c) => {
     cf.hidden = false; cf.dataset.id = c?.id ?? '';
     $('#cust-title').textContent = c ? `Edit ${c.name}` : 'Add a customer';
-    cf.name.value = c?.name ?? ''; cf.phone.value = c?.phone ?? ''; cf.code.value = c?.code ?? ''; cf.location.value = c?.location ?? ''; cf.wantsOffers.checked = !!c?.wantsOffers;
+    cf.name.value = c?.name ?? ''; cf.phone.value = c?.phone ?? ''; cf.code.value = c?.code ?? ''; cf.location.value = c?.location ?? ''; cf.wantsOffers.checked = !!c?.wantsOffers; cf.wantsWhatsapp.checked = !!c?.wantsWhatsapp;
     cf.phone.readOnly = !!c?.hasAccount;
     clearErrors(cf); cf.name.focus();
   };
@@ -549,7 +553,7 @@ async function customersView() {
   $$('[data-edit]', view).forEach((b) => b.addEventListener('click', () => open(d.customers.find((c) => String(c.id) === b.dataset.edit))));
   cf.addEventListener('submit', async (e) => {
     e.preventDefault(); clearErrors(cf);
-    const body = { name: cf.name.value, phone: cf.phone.value, code: cf.code.value, location: cf.location.value, wantsOffers: cf.wantsOffers.checked };
+    const body = { name: cf.name.value, phone: cf.phone.value, code: cf.code.value, location: cf.location.value, wantsOffers: cf.wantsOffers.checked, wantsWhatsapp: cf.wantsWhatsapp.checked };
     try {
       await api('/owner/customers' + (cf.dataset.id ? '/' + cf.dataset.id : ''), { method: cf.dataset.id ? 'PUT' : 'POST', body });
       toast(cf.dataset.id ? 'Customer updated.' : 'Customer added.'); customersView();
@@ -763,6 +767,30 @@ async function textsView() {
         ${phone('delivery', 'Delivery person', 'Gets the pickup time, order number, location, house, floor and door number. Never the customer\'s name or phone.')}
         ${phone('owner', 'Your phone', "Gets the order number, the customer's name and phone, the pickup time and place, and a link.")}
       </div><button class="btn pri" style="margin-top:16px">Save numbers</button></form>`;
+  const wa = d.whatsapp;
+  const STATE = { APPROVED: 'Approved', PENDING: 'Waiting for WhatsApp', REJECTED: 'Refused by WhatsApp', PAUSED: 'Paused by WhatsApp', DISABLED: 'Switched off by WhatsApp', MISSING: 'Not sent for approval' };
+  const waLast = (who, name) => { const l = wa.last[who]; return l ? `<p class="small muted" style="margin:6px 0">${name}: ${l.problem ? `<span class="owe">not sent ${esc(fmtTime(l.at))}, ${esc(l.problem)}.</span>` : `accepted ${esc(fmtTime(l.at))}.`}</p>` : ''; };
+  view.insertAdjacentHTML('beforeend', `<h2 style="margin-top:28px">WhatsApp</h2>
+    <div class="card" id="wa" style="max-width:640px"><p class="msg form-msg" hidden></p>
+      <p>The delivery person gets new pickups on WhatsApp, with a text only if WhatsApp fails. Customers who agreed are told when their laundry is ready.</p>
+      ${!wa.ready ? '<p class="msg">The Mobile Sasa account isn\'t set up yet.</p>' : !wa.on
+        ? `<p class="small muted">Setting up uses Mobile Sasa's shared WhatsApp number, unless you have registered your own, and sends three messages to WhatsApp for approval. Nothing is sent to customers until they agree.</p>
+          <button class="btn pri" type="button" data-wa="setup">Set up WhatsApp</button>`
+        : `${wa.messages.map((m) => `<div style="margin:0 0 14px"><b>${esc(m.label)}</b> <span class="pill ${m.status === 'APPROVED' ? 'st-ready' : 'st-pending'}">${STATE[m.status] || esc(m.status)}</span>
+            <p class="small muted" style="margin:4px 0 0">Example: ${esc(m.body)}${m.reason ? ` <span class="owe">Reason: ${esc(m.reason)}</span>` : ''}</p></div>`).join('')}
+          <p class="small muted">Sent from ${wa.shared ? "Mobile Sasa's shared number" : 'your own number'}${wa.price ? `, KSh ${wa.price.toFixed(2)} a message` : ''}.</p>
+          ${waLast('delivery', 'Last to the delivery person')}${waLast('customer', 'Last to a customer')}
+          <div class="row-btns"><button class="btn sm" type="button" data-wa="refresh">Check approval</button>
+            <button class="btn sm" type="button" data-wa="test"${wa.messages[0].status === 'APPROVED' && d.deliveryPhone ? '' : ' disabled'}>Send a test to the delivery person</button>
+            ${wa.messages.some((m) => m.status === 'MISSING') ? '<button class="btn sm" type="button" data-wa="setup">Send missing messages for approval</button>' : ''}
+            <button class="btn sm" type="button" data-wa="off">Stop using WhatsApp</button></div>`}
+    </div>`);
+  const DONE = { setup: 'Sent to WhatsApp for approval.', refresh: 'Checked.', test: 'Test sent. It should arrive in a minute.', off: 'WhatsApp is off. The delivery person gets texts.' };
+  $$('[data-wa]', view).forEach((b) => b.addEventListener('click', async () => {
+    clearErrors($('#wa'));
+    try { await withProgress(b, () => api('/owner/whatsapp/' + b.dataset.wa, { method: 'POST' })); toast(DONE[b.dataset.wa]); textsView(); }
+    catch (err) { showErrors($('#wa'), err); }
+  }));
   const f = $('#xf');
   f.addEventListener('submit', async (e) => {
     e.preventDefault(); clearErrors(f);

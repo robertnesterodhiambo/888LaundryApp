@@ -27,6 +27,11 @@ A web app for the laundry. Customers log in to book pickups and follow their ord
 - When an employee adds an order, only the owner gets a text. Orders the owner adds send none.
 - The owner sets both phone numbers under **Order texts**, sends a test text there, and sees why a text failed. Each text is kept to 160 characters, so it is charged once. A failed text never stops a booking. At most 100 online orders a day are texted, so fake bookings can't use up the credit.
 
+**WhatsApp**
+- The owner presses **Set up WhatsApp** under Order texts. The app then sends from Mobile Sasa's shared number (or the shop's own, once registered there) and sends its three messages to WhatsApp for approval. They start by themselves once approved. The wording is in `lib/whatsapp.js`.
+- New online pickups go to the delivery person on WhatsApp instead of by text. If WhatsApp isn't approved, refuses the message or can't deliver it, the text is sent.
+- The first time an order becomes Ready, the customer is told on WhatsApp, if they agreed: a tick box on the booking form, under My details, on the owner's Customers page and on New order. Otherwise staff are reminded to call.
+
 **Employees** (staff login)
 - See **only orders that aren't delivered yet**: In progress, New bookings and Ready. Finished orders disappear from their view. **In progress** lists the first order counted at the top, the order clothes go on the line; correcting a count keeps its place, and orders not counted yet are at the bottom.
 - Move orders through the steps ("Mark as …", undo, jump to a step), and see pickups and deliveries for the day.
@@ -102,7 +107,7 @@ Optional environment variables (set them before `npm start`):
 | `BACKUP_TOKEN` | Secret of at least 32 characters that lets the Google Drive script fetch a daily copy | none, so nothing can fetch it |
 | `SMTP_HOST`, `SMTP_USER`, `SMTP_PASS` | The mailbox that sends password codes: its server, full address and password | none, so customers call the shop |
 | `SMTP_PORT` | `587`, or `465` if the provider says so. Always encrypted | 587 |
-| `SMS_TOKEN` | Mobile Sasa API token for the texts about new orders | none, so no texts are sent |
+| `SMS_TOKEN` | Mobile Sasa API token for the texts and WhatsApp messages; it needs the message and the WhatsApp permissions | none, so no texts are sent |
 | `SMS_SENDER` | Sender name shown on those texts | `MOBILESASA`, the shared name |
 | `COOKIE_SECURE` | Set to `1` when the site runs on https | off |
 
@@ -132,6 +137,7 @@ lib/db.js            opens data/laundry.db and loads the price list
 lib/logic.js         order steps, totals, offers, order numbers
 lib/mail.js          sends password codes by email
 lib/sms.js           texts the delivery person and the owner about new orders
+lib/whatsapp.js      WhatsApp messages and their wording
 lib/auth.js          passwords, login sessions, who can do what
 schema.sql           the database tables
 scripts/setup.js     npm run setup: creates the owner login
@@ -144,6 +150,5 @@ data/laundry.db      the database (created on first run, never saved to Git)
 
 ## Later
 
-- SMS or WhatsApp updates when an order turns Ready (Mobitech or the WhatsApp Cloud API).
 - M-Pesa Express (STK push), so customers can pay from a prompt on their phone.
 - SMS codes at sign-up to prove a phone number belongs to the person.

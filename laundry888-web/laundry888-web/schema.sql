@@ -49,6 +49,7 @@ CREATE TABLE IF NOT EXISTS customers (
   location     TEXT    NOT NULL DEFAULT '',
   address      TEXT    NOT NULL DEFAULT '',          -- last booking's location in parts, as JSON: place, house, floor, door
   wants_offers INTEGER NOT NULL DEFAULT 0,
+  wants_whatsapp INTEGER NOT NULL DEFAULT 0,         -- 1 = agreed to WhatsApp messages about their orders
   code         TEXT    NOT NULL DEFAULT '',          -- staff-only code name, e.g. MAMA-JOY (never shown to the customer)
   created_at   TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 );
