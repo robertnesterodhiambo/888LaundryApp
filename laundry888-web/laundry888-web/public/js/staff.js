@@ -111,23 +111,31 @@ async function route() {
 let listState = { filter: 'active', q: '' };
 async function ordersView() {
   const { orders, counts } = await api(`/staff/orders?filter=${listState.filter}&q=${encodeURIComponent(listState.q)}`);
-  const tabs = owner ? [['active', 'Active'], ['pending', 'New bookings'], ['ready', 'Ready'], ['unpaid', 'Unpaid'], ['done', 'Finished']]
-    : [['active', 'In progress'], ['pending', 'New bookings'], ['ready', 'Ready'], ['unpaid', 'Unpaid']];
+  const tabs = owner ? [['active', 'Active'], ['pending', 'New bookings'], ['drying', 'Drying and folding'], ['ready', 'Ready'], ['unpaid', 'Unpaid'], ['done', 'Finished']]
+    : [['active', 'In progress'], ['pending', 'New bookings'], ['drying', 'Drying and folding'], ['ready', 'Ready'], ['unpaid', 'Unpaid']];
+  const drying = listState.filter === 'drying';
   const hour = Number(new Date().toLocaleString('en-GB', { hour: 'numeric', hour12: false, timeZone: 'Africa/Nairobi' }));
   const hello = hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening';
-  const n = { active: counts.active, pending: counts.pending, ready: counts.ready };
+  const n = { active: counts.active, pending: counts.pending, drying: counts.drying, ready: counts.ready };
   view.innerHTML = `${head('Orders', `${hello}, ${esc(me.user.name.split(' ')[0])}.`, `<a class="btn pri" data-magnetic href="#new">${icon('plus')} New order</a>`)}
-    <div class="kpis" style="grid-template-columns:repeat(3,minmax(0,1fr))">
+    <div class="kpis orders-kpis">
       <a class="kpi" href="#orders" data-f="active"><span class="ic">${icon('basket')}</span><div><b>${counts.active}</b><span>Active orders</span></div></a>
       <a class="kpi warn" href="#orders" data-f="pending"><span class="ic">${icon('alert')}</span><div><b>${counts.pending}</b><span>New bookings</span></div></a>
+      <a class="kpi" href="#orders" data-f="drying"><span class="ic">${icon('shirt')}</span><div><b>${counts.drying}</b><span>Drying and folding</span></div></a>
       <a class="kpi ok" href="#orders" data-f="ready"><span class="ic">${icon('check')}</span><div><b>${counts.ready}</b><span>Ready</span></div></a>
     </div>
     <div class="tabs"><div class="seg" id="otabs">
       ${tabs.map(([k, l]) => `<a href="#orders" data-f="${k}" data-k="${k}" aria-current="${k === listState.filter}">${l}${n[k] != null ? ` <span class="n">${n[k]}</span>` : ''}</a>`).join('')}</div>
       <form id="search" class="grow-search${listState.q ? ' has-text' : ''}"><div class="search">${icon('search')}<input type="search" name="q" value="${esc(listState.q)}" placeholder="Name, code, phone or order number" aria-label="Search orders"></div><button class="btn sm">Search</button></form>
     </div>
-    ${orders.length ? `<div class="cards">${orders.map(orderCard).join('')}</div>` : emptyHtml(listState.q ? 'No orders match your search.' : 'No orders here.', 'list')}`;
+    ${drying && orders.length ? '<p class="small muted" style="margin:0 0 12px">First spotted is at the top.</p>' : ''}
+    ${orders.length ? `<div class="cards${drying ? ' line-list' : ''}">${orders.map(drying ? dryingCard : orderCard).join('')}</div>` : emptyHtml(listState.q ? 'No orders match your search.' : 'No orders here.', 'list')}`;
   $$('[data-f]', view).forEach((a) => a.addEventListener('click', (e) => { e.preventDefault(); listState.filter = a.dataset.f; pickTab($('#otabs'), 'orders', a.dataset.f); ordersView(); }));
+  $$('[data-line]', view).forEach((b) => b.addEventListener('change', async () => {
+    b.disabled = true;
+    try { await api(`/staff/orders/${encodeURIComponent(b.dataset.line)}/first-line`, { method: 'PUT', body: { firstLine: b.checked } }); }
+    catch (e) { b.checked = !b.checked; toast(e.message); } finally { b.disabled = false; }
+  }));
   glide($('#otabs'), 'orders');
   $('#search').addEventListener('submit', (e) => { e.preventDefault(); listState.q = e.target.q.value.trim(); ordersView(); });
   $('#search').q.addEventListener('input', (e) => {
@@ -150,6 +158,11 @@ const orderCard = (o) => `<a class="card ocard" href="#order/${encodeURIComponen
   <div class="foot">${bills ? `<span>Total <b>${ksh(o.total)}</b>${o.lowered ? ` <span class="small muted">lowered by ${ksh(o.lowered.by)}</span>` : ''}</span>${o.balance ? `<span class="owe">Owes ${ksh(o.balance)}</span>` : '<span class="paid">Paid</span>'}`
     : `<span class="meta">Received ${esc(fmtTime(o.createdAt))}</span><span class="meta">${esc(o.nextLabel ? 'Next: ' + o.nextLabel : '')}</span>`}</div></a>`;
 
+/** In Drying and folding: the normal card, with a tick box under it for where on the line the clothes were aired. */
+const dryingCard = (o) => `<div class="line-item">${orderCard(o)}
+  <div class="line-foot"><label class="check"><input type="checkbox" data-line="${esc(o.number)}"${o.firstLine ? ' checked' : ''}> Aired on the first line</label>
+  <span class="small muted">${o.spottedAt ? `Spotted ${esc(fmtTime(o.spottedAt))}` : 'Spotting was skipped'}</span></div></div>`;
+
 // ---------------- one order ----------------
 async function orderView(number) {
   const [{ order: o, statuses }, kinds, pub] = await Promise.all([api('/staff/orders/' + encodeURIComponent(number)), loadPieceKinds(), api('/public')]);
@@ -162,6 +175,7 @@ async function orderView(number) {
       ${o.location ? `<span style="display:inline-flex;gap:8px;align-items:center">${icon('pin')} ${esc(o.location)}</span>` : ''}
       ${o.pickupAt ? `<span style="display:inline-flex;gap:8px;align-items:center">${icon('calendar')} Pickup ${esc(fmtLocal(o.pickupAt))}</span>` : ''}
       ${o.deliverAt ? `<span style="display:inline-flex;gap:8px;align-items:center">${icon('truck')} Delivery ${esc(fmtLocal(o.deliverAt))}</span>` : ''}
+      ${o.firstLine && ['drying', 'ready'].includes(o.status) ? `<span style="display:inline-flex;gap:8px;align-items:center">${icon('shirt')} Aired on the first line</span>` : ''}
       <span style="display:inline-flex;gap:8px;align-items:center">${icon('user')} ${o.customer.hasAccount ? '<span class="paid">Sees updates in their account</span>' : 'No account yet'}</span>
       <form id="codef" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:0" novalidate>
         <span style="display:inline-flex;gap:8px;align-items:center">${icon('tag')} Code:</span>

@@ -11,7 +11,7 @@ import { whatsappFromEnv, TEMPLATES } from './lib/whatsapp.js';
 import { startBackups, snapshot, backupAllowed } from './lib/backup.js';
 import {
   BUSINESS, normalizePhone, validPhone, nairobiDate, nowIso, STATUSES, CLOSED,
-  COUNTED_FIRST_SQL, liveOffers, publicOffer, offerIsLive, discountFor, loadOrder, loadOrders, customerView, employeeView, CUSTOMER_CAN_CHANGE,
+  COUNTED_FIRST_SQL, SPOTTED_FIRST_SQL, liveOffers, publicOffer, offerIsLive, discountFor, loadOrder, loadOrders, customerView, employeeView, CUSTOMER_CAN_CHANGE,
   createOrder, updateOrder, setStatus, EXPENSE_CATEGORIES, PIECES, readPieces, savePieces, cleanCode, findMpesaCode, listView, BALANCE_SQL, priceOrder, workStarted, sameItems, flowOf, slotProblem, deliversTooEarly, HOURS, HOURS_TEXT, nairobiNowLocal, deleteOrder, LIVE_PAYMENT, issueReceipt, setFinalPrice, billFor,
 } from './lib/logic.js';
 import {
@@ -519,22 +519,23 @@ export function createApp(db, { sendMail = null, sendSms = null, whatsapp = null
 
   staff.get('/orders', (req, res) => {
     let f = text(req.query.filter, 10) || 'active';
-    if (!isOwner(req) && !['active', 'pending', 'ready', 'unpaid'].includes(f)) f = 'active';
+    if (!isOwner(req) && !['active', 'pending', 'drying', 'ready', 'unpaid'].includes(f)) f = 'active';
     const q = text(req.query.q, 60);
     const where = [], args = [];
     if (q) { where.push('(o.number LIKE ? OR c.name LIKE ? OR c.phone LIKE ? OR c.code LIKE ?)'); args.push(`%${q}%`, `%${q}%`, `%${q}%`, `%${q}%`); }
     if (f === 'active') where.push(`o.status NOT IN ('completed','cancelled')`);
     if (f === 'pending') where.push(`o.status = 'pending'`);
+    if (f === 'drying') where.push(`o.status = 'drying'`);
     if (f === 'ready') where.push(`o.status = 'ready'`);
     if (f === 'done') where.push(`o.status IN ('completed','cancelled')`);
     // Unpaid and finished are found by the database, so these lists stay fast after years of orders.
     if (f === 'unpaid') where.push(`o.status <> 'cancelled' AND ${BALANCE_SQL} > 0`);
-    const order = f === 'done' ? 'o.updated_at DESC' : f === 'active' && !isOwner(req) ? COUNTED_FIRST_SQL : 'o.created_at ASC';
+    const order = f === 'done' ? 'o.updated_at DESC' : f === 'active' && !isOwner(req) ? COUNTED_FIRST_SQL : f === 'drying' ? SPOTTED_FIRST_SQL : 'o.created_at ASC';
     const orders = loadOrders(db, where.join(' AND ') || '1=1', args, order, f === 'done' || f === 'unpaid' ? 200 : 500);
     const count = (w) => db.prepare(`SELECT COUNT(*) n FROM orders WHERE deleted_at IS NULL AND ${w}`).get().n;
     res.json({
       orders: orders.map((o) => listView(shown(req, o))),
-      counts: { active: count(`status NOT IN ('completed','cancelled')`), pending: count(`status = 'pending'`), ready: count(`status = 'ready'`) },
+      counts: { active: count(`status NOT IN ('completed','cancelled')`), pending: count(`status = 'pending'`), drying: count(`status = 'drying'`), ready: count(`status = 'ready'`) },
     });
   });
 
@@ -720,6 +721,14 @@ export function createApp(db, { sendMail = null, sendSms = null, whatsapp = null
     const o = loadOrder(db, 'o.number = ?', req.params.number);
     if (!o || notForEmployee(req, o)) return res.status(404).json({ error: 'Order not found.' });
     if (o.callCustomer) saveReadyWa(o.id, 'ok');
+    res.json({ ok: true });
+  });
+
+  // Which part of the clothes line an order was aired on: ticked = the first line.
+  staff.put('/orders/:number/first-line', (req, res) => {
+    const o = loadOrder(db, 'o.number = ?', req.params.number);
+    if (!o || notForEmployee(req, o)) return res.status(404).json({ error: 'Order not found.' });
+    db.prepare('UPDATE orders SET first_line = ? WHERE id = ?').run(req.body.firstLine === true ? 1 : 0, o.id);
     res.json({ ok: true });
   });
 

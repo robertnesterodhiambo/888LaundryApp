@@ -6,7 +6,7 @@ import { hashPassword, ensureRootAdmin } from '../lib/auth.js';
 import { createApp } from '../server.js';
 import { smsFromEnv, deliveryText, ownerText } from '../lib/sms.js';
 import { whatsappFromEnv, TEMPLATES } from '../lib/whatsapp.js';
-import { nairobiDate, slotProblem, loadOrder } from '../lib/logic.js';
+import { nairobiDate, slotProblem, loadOrder, customerView } from '../lib/logic.js';
 
 let server, base, db, mailDown = false, smsDown = false;
 const mails = [], texts = [];
@@ -1219,4 +1219,34 @@ test('WhatsApp: a customer who agreed is told once when the laundry is ready', a
   await book(yes.c);
   assert.equal((await yes.c('/api/me')).data.customer.wantsWhatsapp, false);
   assert.equal((await owner('/api/owner/customers?q=0713000202')).data.customers[0].wantsWhatsapp, false);
+});
+
+test('Drying and folding lists orders by when they were spotted, and remembers the first line', async () => {
+  const owner = await staffLogin('owner', 'Owner-pass-123'), jane = await staffLogin();
+  const set = (n, status) => jane(`/api/staff/orders/${n}/status`, { method: 'POST', body: { action: 'set', status } });
+  const nums = [];
+  for (const phone of ['0711991901', '0711991902', '0711991903']) {
+    const { data } = await owner('/api/staff/orders', { method: 'POST', body: { name: 'Lina Line', phone, service: 'drop', items: { [priceId('Basket')]: 1 } } });
+    await jane(`/api/staff/orders/${data.number}/pieces`, { method: 'PUT', body: { pieces: { shirts: 2 } } });
+    nums.push(data.number);
+  }
+  const [a, b, c] = nums, pause = () => new Promise((r) => setTimeout(r, 5));
+  for (const n of [c, a]) { await set(n, 'spotting'); await pause(); }
+  await set(b, 'drying'); // jumped over spotting
+  await set(a, 'drying'); await set(c, 'washing');
+  const list = async (who) => (await who('/api/staff/orders?filter=drying&q=Lina')).data.orders;
+  assert.deepEqual((await list(jane)).map((o) => o.number), [a, b]); // washing isn't drying yet
+  await set(c, 'drying');
+  await set(c, 'spotting'); await set(c, 'drying'); // done again: keeps its place
+  for (const who of [jane, owner]) assert.deepEqual((await list(who)).map((o) => o.number), [c, a, b]);
+  assert.ok((await jane('/api/staff/orders')).data.counts.drying >= 3);
+
+  const line = (who, firstLine) => who(`/api/staff/orders/${a}/first-line`, { method: 'PUT', body: { firstLine } });
+  assert.equal((await line(jane, true)).status, 200);
+  assert.deepEqual((await list(owner)).map((o) => o.firstLine), [false, true, false]);
+  await line(jane, false);
+  assert.ok((await list(owner)).every((o) => !o.firstLine));
+  assert.equal((await line(browser(), true)).status, 401);
+  const seen = customerView(loadOrder(db, 'o.number = ?', a));
+  assert.ok(!('firstLine' in seen) && !('spottedAt' in seen));
 });
