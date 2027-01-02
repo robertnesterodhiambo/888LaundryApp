@@ -22,6 +22,11 @@ A web app for the laundry. Customers log in to book pickups and follow their ord
 - **Track:** the Track page remembers the order just booked on that phone, and the receipt prints the Track address once the site is online (a `localhost` or Wi-Fi address is left off, because customers can't open it).
 - **Fair limits:** guest bookings are limited per phone number (6 a day), not per internet address, so customers sharing mobile data aren't blocked.
 
+**Order texts**
+- When a customer books online, the app texts the delivery person and the owner at once. The delivery person gets the pickup time, order number, location, house, floor and door number: no name, phone number or link. The owner gets the order number, customer, pickup time and a link.
+- When an employee adds an order, only the owner gets a text. Orders the owner adds send none.
+- The owner sets both phone numbers under **Order texts**, sends a test text there, and sees why a text failed. Each text is kept to 160 characters, so it is charged once. A failed text never stops a booking. At most 100 online orders a day are texted, so fake bookings can't use up the credit.
+
 **Employees** (staff login)
 - See **only orders that aren't delivered yet**: In progress, New bookings and Ready. Finished orders disappear from their view. **In progress** lists the first order counted at the top, the order clothes go on the line; correcting a count keeps its place, and orders not counted yet are at the bottom.
 - Move orders through the steps ("Mark as …", undo, jump to a step), and see pickups and deliveries for the day.
@@ -97,6 +102,8 @@ Optional environment variables (set them before `npm start`):
 | `BACKUP_TOKEN` | Secret of at least 32 characters that lets the Google Drive script fetch a daily copy | none, so nothing can fetch it |
 | `SMTP_HOST`, `SMTP_USER`, `SMTP_PASS` | The mailbox that sends password codes: its server, full address and password | none, so customers call the shop |
 | `SMTP_PORT` | `587`, or `465` if the provider says so. Always encrypted | 587 |
+| `SMS_TOKEN` | Mobile Sasa API token for the texts about new orders | none, so no texts are sent |
+| `SMS_SENDER` | Sender name shown on those texts | `MOBILESASA`, the shared name |
 | `COOKIE_SECURE` | Set to `1` when the site runs on https | off |
 
 `npm start` also reads them from a file named `.env` next to `server.js`, one `NAME=value` per line. That file is never saved to Git.
@@ -124,6 +131,7 @@ app.cjs              startup file for cPanel hosting
 lib/db.js            opens data/laundry.db and loads the price list
 lib/logic.js         order steps, totals, offers, order numbers
 lib/mail.js          sends password codes by email
+lib/sms.js           texts the delivery person and the owner about new orders
 lib/auth.js          passwords, login sessions, who can do what
 schema.sql           the database tables
 scripts/setup.js     npm run setup: creates the owner login

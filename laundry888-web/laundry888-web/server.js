@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openDb, seedPrices } from './lib/db.js';
 import { mailerFromEnv } from './lib/mail.js';
+import { smsFromEnv, deliveryText, ownerText, addressParts } from './lib/sms.js';
 import { startBackups, snapshot, backupAllowed } from './lib/backup.js';
 import {
   BUSINESS, normalizePhone, validPhone, nairobiDate, nowIso, STATUSES, CLOSED,
@@ -66,12 +67,20 @@ function emailAddress(v) {
   if (s && (s.length > 254 || !/^[\w.%+'-]+@[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,}$/i.test(s))) throw new Bad('Enter a valid email, like name@gmail.com.', 'email');
   return s;
 }
+/** The parts of a customer's location for the booking form. If the location was changed elsewhere since, it all goes in place. */
+function savedAddress({ location, address }) {
+  const a = address ? JSON.parse(address) : null;
+  return a && addressParts(a).join(', ') === location ? a : { place: location, house: '', floor: '', door: '' };
+}
 /** 'amina@gmail.com' -> 'a•••@gmail.com' */
 const maskEmail = (e) => e[0] + '•••' + e.slice(e.lastIndexOf('@'));
 const subtotalOf = (qs) => qs.reduce((a, { price, qty }) => a + Math.round(price.price * qty), 0);
 
-/** sendMail sends the password codes; null = no mailbox set up, so customers call the shop instead. */
-export function createApp(db, { sendMail = null } = {}) {
+const TEXTED_ORDERS_A_DAY = 100; // fake bookings must not be able to use up the SMS credit
+
+/** sendMail sends the password codes; null = no mailbox set up, so customers call the shop instead.
+ *  sendSms sends the texts about new orders; null = no SMS account set up, so none are sent. */
+export function createApp(db, { sendMail = null, sendSms = null } = {}) {
   const app = express();
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
@@ -96,6 +105,35 @@ export function createApp(db, { sendMail = null } = {}) {
   const activePrices = () => db.prepare('SELECT * FROM prices WHERE active = 1 ORDER BY sort_order, name').all();
   const priceDto = (p) => ({ id: p.id, name: p.name, price: p.price, unit: p.unit, note: p.note, sortOrder: p.sort_order, active: !!p.active });
 
+  // ---------- texts about new orders ----------
+  const setting = (key) => db.prepare('SELECT value FROM settings WHERE key = ?').get(key)?.value ?? '';
+  const saveSetting = (key, value) => db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(key, value);
+  const PHONE_SETTING = { owner: 'sms_owner_phone', delivery: 'sms_delivery_phone' };
+  /** Sends one text and keeps how it went, for the owner's Order texts page. Never throws. Returns the problem, or ''. */
+  async function textTo(who, message) {
+    const phone = setting(PHONE_SETTING[who]);
+    if (!sendSms || !phone) return '';
+    let problem = '';
+    try { await sendSms(phone, message); } catch (e) { problem = e.message; console.error(`Order text to ${who} not sent:`, problem); }
+    try { saveSetting('sms_last_' + who, JSON.stringify({ at: nowIso(), problem })); } catch (e) { console.error(e); }
+    return problem;
+  }
+  let texted = { day: '', n: 0 };
+  /** Runs after the answer is sent, so a slow or failed text can't hold up or lose an order.
+   *  by = the employee who added it: those go to the owner only, because many of those customers are at the shop. */
+  function textNewOrder(number, address, by = '') {
+    try {
+      if (texted.day !== nairobiDate()) texted = { day: nairobiDate(), n: 0 };
+      if (!by && ++texted.n > TEXTED_ORDERS_A_DAY) return console.error(`No text for order ${number}: more than ${TEXTED_ORDERS_A_DAY} online orders today.`);
+      const o = loadOrder(db, 'o.number = ?', number);
+      if (!by) textTo('delivery', deliveryText({ number, when: localWords(o.pickupAt), address }));
+      textTo('owner', ownerText({
+        number, by, name: o.customer.name, phone: o.customer.phone,
+        when: o.pickupAt && localWords(o.pickupAt), address: o.service === 'delivery' ? address : null,
+      }));
+    } catch (e) { console.error(e); }
+  }
+
   // ---------------- public ----------------
   api.get('/public', (req, res) => {
     const member = !!req.user?.customer_id;
@@ -113,10 +151,10 @@ export function createApp(db, { sendMail = null } = {}) {
   api.get('/me', (req, res) => {
     if (!req.user) return res.json({ user: null });
     const u = req.user;
-    const customer = u.customer_id ? db.prepare('SELECT id, name, phone, location, wants_offers FROM customers WHERE id = ?').get(u.customer_id) : null;
+    const customer = u.customer_id ? db.prepare('SELECT id, name, phone, location, address, wants_offers FROM customers WHERE id = ?').get(u.customer_id) : null;
     res.json({
       user: { name: u.name, username: u.username, role: u.role, email: db.prepare('SELECT email FROM users WHERE id = ?').get(u.id).email },
-      customer: customer && { name: customer.name, phone: customer.phone, location: customer.location, wantsOffers: !!customer.wants_offers },
+      customer: customer && { name: customer.name, phone: customer.phone, location: customer.location, address: savedAddress(customer), wantsOffers: !!customer.wants_offers },
     });
   });
 
@@ -248,8 +286,11 @@ export function createApp(db, { sendMail = null } = {}) {
 
   /** Reads a booking form. member = logged-in customer (may use members-only offers). */
   function readBooking(b, member) {
-    const location = text(b.location);
-    if (!location) throw new Bad('Add the pickup location.', 'location');
+    const address = { place: text(b.location), house: text(b.house, 40), floor: text(b.floor, 20), door: text(b.door, 20) };
+    if (!address.place) throw new Bad('Add the pickup location.', 'location');
+    // Missing altogether = a page opened before these boxes existed, so let that booking through.
+    if (b.house !== undefined && !address.house) throw new Bad('Add the house or building, so we can find you.', 'house');
+    const location = addressParts(address).join(', ');
     const day = dateOnly(b.pickupDate, 'pickupDate');
     if (!day) throw new Bad('Choose a pickup date.', 'pickupDate');
     const time = text(b.pickupTime, 5);
@@ -276,14 +317,15 @@ export function createApp(db, { sendMail = null } = {}) {
         discount = discountFor(offer, sub);
       } // with nothing priced yet, the code is kept and the shop applies it after weighing
     }
-    return { location, pickupAt: `${day}T${time}`, quantities: qs, offerId: offer?.id ?? null, discount, notes: text(b.notes, 1000), weighLater };
+    return { location, address, pickupAt: `${day}T${time}`, quantities: qs, offerId: offer?.id ?? null, discount, notes: text(b.notes, 1000), weighLater };
   }
 
   api.post('/my/orders', requireCustomer, (req, res) => {
     const d = readBooking(req.body, true);
-    db.prepare('UPDATE customers SET location = ? WHERE id = ?').run(d.location, req.user.customer_id);
+    db.prepare('UPDATE customers SET location = ?, address = ? WHERE id = ?').run(d.location, JSON.stringify(d.address), req.user.customer_id);
     const number = createOrder(db, { customerId: req.user.customer_id, service: 'delivery', userId: req.user.id, source: 'online', ...d });
     res.status(201).json({ number });
+    textNewOrder(number, d.address);
   });
 
   // Booking without an account. The order can be followed on the Track page with its number and phone.
@@ -312,6 +354,7 @@ export function createApp(db, { sendMail = null } = {}) {
       .run(hashToken(token), c.id, new Date(Date.now() + 30 * DAY).toISOString());
     res.append('Set-Cookie', `claim=${token}; Path=/api; HttpOnly; SameSite=Lax; Max-Age=${30 * 86400}${process.env.COOKIE_SECURE === '1' ? '; Secure' : ''}`);
     res.status(201).json({ number, phone, name });
+    textNewOrder(number, d.address);
   });
 
   // Customers can cancel or move a pickup until the laundry has been collected.
@@ -476,6 +519,7 @@ export function createApp(db, { sendMail = null } = {}) {
     const number = createOrder(db, { customerId: c.id, ...d, userId: req.user.id, source: 'staff', payment });
     if (pieces) savePieces(db, db.prepare('SELECT id FROM orders WHERE number = ?').get(number).id, pieces, req.user.id);
     res.status(201).json({ number });
+    if (!isOwner(req)) textNewOrder(number, { place: d.location }, req.user.name);
   });
 
   staff.put('/orders/:number', (req, res) => {
@@ -764,6 +808,31 @@ export function createApp(db, { sendMail = null } = {}) {
     res.json({ password: pw });
   });
 
+  // ---- texts about new orders ----
+  const textsDto = () => ({
+    ready: !!sendSms, ownerPhone: setting(PHONE_SETTING.owner), deliveryPhone: setting(PHONE_SETTING.delivery),
+    last: Object.fromEntries(Object.keys(PHONE_SETTING).map((w) => [w, JSON.parse(setting('sms_last_' + w) || 'null')])),
+  });
+  owner.get('/texts', (req, res) => res.json(textsDto()));
+  owner.put('/texts', (req, res) => {
+    const phones = { owner: normalizePhone(req.body.ownerPhone), delivery: normalizePhone(req.body.deliveryPhone) };
+    for (const [who, p] of Object.entries(phones)) // empty = no texts to that person
+      if (!validPhone(p) && String(req.body[who + 'Phone'] ?? '').trim()) throw new Bad('Enter a Kenyan mobile number, like 0712 345 678.', who + 'Phone');
+    for (const [who, p] of Object.entries(phones)) {
+      if (p !== setting(PHONE_SETTING[who])) saveSetting('sms_last_' + who, 'null');
+      saveSetting(PHONE_SETTING[who], p);
+    }
+    res.json(textsDto());
+  });
+  owner.post('/texts/test', async (req, res) => {
+    const who = req.body.to === 'owner' ? 'owner' : 'delivery';
+    if (!sendSms) throw new Bad("The SMS account isn't set up yet.");
+    if (!setting(PHONE_SETTING[who])) throw new Bad('Save a phone number first.', who + 'Phone');
+    const problem = await textTo(who, `Test from ${BUSINESS.name} at ${nairobiNowLocal().slice(11, 16)}. New orders will be texted to this phone.`);
+    if (problem) return res.status(502).json({ error: `Not sent: ${problem}.` });
+    res.json(textsDto());
+  });
+
   // ---- expenses ----
   owner.get('/expenses', (req, res) => {
     const month = /^\d{4}-\d{2}$/.test(req.query.month || '') ? req.query.month : nairobiDate().slice(0, 7);
@@ -932,10 +1001,12 @@ export async function start() {
   const hasOwner = db.prepare("SELECT 1 FROM users WHERE role = 'owner'").get();
   const port = Number(process.env.PORT) || 3000;
   const sendMail = mailerFromEnv();
-  return createApp(db, { sendMail }).listen(port, () => {
+  const sendSms = smsFromEnv();
+  return createApp(db, { sendMail, sendSms }).listen(port, () => {
     console.log(`${BUSINESS.name} is running: http://localhost:${port}`);
     if (!hasOwner) console.log('No owner login yet. Stop the server and run: npm run setup');
     if (!sendMail) console.log("Password codes can't be emailed yet: add SMTP_HOST, SMTP_USER and SMTP_PASS, then restart.");
+    if (!sendSms) console.log('No texts are sent for new orders yet: add SMS_TOKEN, then restart.');
     if (!rootAdmin) console.log(`Deleted orders can't be opened yet: add ROOT_ADMIN_PASSWORD to the .env file and restart.`);
   });
 }

@@ -52,7 +52,7 @@ const view = $('#view');
 // ---------- menus: side menu on computers, tab bar on phones ----------
 const MENU = [
   ['orders', 'Orders', 'list'], ['pickups', 'Pickups', 'truck'],
-  ...(owner ? [['money', 'Money', 'wallet'], ['expenses', 'Expenses', 'receipt'], ['customers', 'Customers', 'users'], ['prices', 'Prices', 'tag'], ['offers', 'Offers', 'sparkle'], ['team', 'Staff', 'settings'], ['deleted', 'Deleted orders', 'trash']] : []),
+  ...(owner ? [['money', 'Money', 'wallet'], ['expenses', 'Expenses', 'receipt'], ['customers', 'Customers', 'users'], ['prices', 'Prices', 'tag'], ['offers', 'Offers', 'sparkle'], ['team', 'Staff', 'settings'], ['texts', 'Order texts', 'phone'], ['deleted', 'Deleted orders', 'trash']] : []),
 ];
 let closeMore = () => {}; // closes the phone menu if it is open
 if (me.user && me.user.role !== 'customer') {
@@ -85,7 +85,7 @@ const head = (title, sub = '', actions = '', crumb = '') => `${crumb}<div class=
 const routes = {
   orders: ordersView, order: orderView, new: () => orderFormView(null), edit: orderFormView,
   pickups: pickupsView, money: ownerOnly(moneyView), expenses: ownerOnly(expensesView), customers: ownerOnly(customersView),
-  prices: ownerOnly(pricesView), offers: ownerOnly(offersView), team: ownerOnly(teamView), deleted: ownerOnly(deletedView),
+  prices: ownerOnly(pricesView), offers: ownerOnly(offersView), team: ownerOnly(teamView), texts: ownerOnly(textsView), deleted: ownerOnly(deletedView),
 };
 function ownerOnly(fn) {
   return (...a) => (owner ? fn(...a) : (view.innerHTML = '<p class="msg">Only the owner can open this page.</p>'));
@@ -745,6 +745,37 @@ async function teamView() {
     e.preventDefault(); clearErrors(rf);
     try { await api('/owner/staff/' + rf.dataset.id, { method: 'PUT', body: { password: rf.password.value } }); toast('Password changed. They need to log in again.'); rf.hidden = true; }
     catch (err) { showErrors(rf, err); }
+  });
+}
+
+// ---------------- owner: texts about new orders ----------------
+async function textsView() {
+  const d = await api('/owner/texts');
+  const last = (who) => { const l = d.last[who]; return !l ? '' : l.problem
+    ? `<span class="owe">Last text not sent (${esc(fmtTime(l.at))}): ${esc(l.problem)}.</span>` : `Last text accepted for sending ${esc(fmtTime(l.at))}.`; };
+  const phone = (who, label, what) => `<div class="full"><label>${label}<input name="${who}Phone" data-field="${who}Phone" type="tel" inputmode="tel" placeholder="07... (empty = no texts)" value="${esc(d[who + 'Phone'])}"></label>
+    <p class="small muted" style="margin:6px 0">${what} ${last(who)}</p>
+    <button class="btn sm" type="button" data-test="${who}"${d.ready && d[who + 'Phone'] ? '' : ' disabled'}>Send a test text</button></div>`;
+  view.innerHTML = `${head('Order texts', 'A customer books online: both phones get a text. An employee adds an order: only yours does.')}
+    ${d.ready ? '' : '<p class="msg">The SMS account isn\'t set up yet, so no texts are sent. You can already save the phone numbers.</p>'}
+    <form id="xf" class="card" style="max-width:640px" novalidate><p class="msg form-msg" hidden></p>
+      <div class="fields">
+        ${phone('delivery', 'Delivery person', 'Gets the pickup time, order number, location, house, floor and door number. Never the customer\'s name or phone.')}
+        ${phone('owner', 'Your phone', "Gets the order number, the customer's name and phone, the pickup time and place, and a link.")}
+      </div><button class="btn pri" style="margin-top:16px">Save numbers</button></form>`;
+  const f = $('#xf');
+  f.addEventListener('submit', async (e) => {
+    e.preventDefault(); clearErrors(f);
+    try { await api('/owner/texts', { method: 'PUT', body: { ownerPhone: f.ownerPhone.value, deliveryPhone: f.deliveryPhone.value } }); toast('Numbers saved.'); textsView(); }
+    catch (err) { showErrors(f, err); }
+  });
+  $$('[data-test]', f).forEach((b) => {
+    f[b.dataset.test + 'Phone'].addEventListener('input', () => { b.disabled = true; }); // the test goes to the saved number
+    b.addEventListener('click', async () => {
+      clearErrors(f); b.disabled = true;
+      try { await api('/owner/texts/test', { method: 'POST', body: { to: b.dataset.test } }); toast('Test text sent. It should arrive in a minute.'); textsView(); }
+      catch (err) { showErrors(f, err); b.disabled = false; }
+    });
   });
 }
 

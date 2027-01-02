@@ -4,16 +4,18 @@ import assert from 'node:assert/strict';
 import { openDb, seedPrices } from '../lib/db.js';
 import { hashPassword, ensureRootAdmin } from '../lib/auth.js';
 import { createApp } from '../server.js';
+import { smsFromEnv, deliveryText, ownerText } from '../lib/sms.js';
 import { nairobiDate, slotProblem, loadOrder } from '../lib/logic.js';
 
-let server, base, db, mailDown = false;
-const mails = [];
+let server, base, db, mailDown = false, smsDown = false;
+const mails = [], texts = [];
 before(async () => {
   db = openDb(':memory:');
   seedPrices(db);
   db.prepare("INSERT INTO users (username, password_hash, role, name) VALUES ('owner', ?, 'owner', 'Robert')").run(await hashPassword('Owner-pass-123'));
   db.prepare("INSERT INTO users (username, password_hash, role, name) VALUES ('jane', ?, 'staff', 'Jane')").run(await hashPassword('Jane-pass-123'));
-  server = createApp(db, { sendMail: async (m) => { if (mailDown) throw new Error('down'); mails.push(m); } }).listen(0);
+  server = createApp(db, { sendMail: async (m) => { if (mailDown) throw new Error('down'); mails.push(m); },
+    sendSms: async (phone, message) => { if (smsDown) throw new Error('the SMS account has no credit left'); texts.push({ phone, message }); } }).listen(0);
   await new Promise((r) => server.once('listening', r));
   base = `http://127.0.0.1:${server.address().port}`;
 });
@@ -1008,4 +1010,74 @@ test('without a mailbox the site says to call', async () => {
     const r = await fetch(url + '/password/forgot', { method: 'POST', headers: { 'X-Requested-With': 'fetch', 'Content-Type': 'application/json' }, body: '{"phone":"0708000111"}' });
     assert.equal(r.status, 503);
   } finally { plain.close(); }
+});
+
+test('new orders: the delivery person gets no customer details, the owner the whole booking', async () => {
+  const owner = await staffLogin('owner', 'Owner-pass-123'), jane = await staffLogin();
+  assert.equal((await jane('/api/owner/texts')).status, 403);
+  assert.equal((await owner('/api/owner/texts', { method: 'PUT', body: { ownerPhone: '0711', deliveryPhone: '' } })).data.field, 'ownerPhone');
+  const saved = await owner('/api/owner/texts', { method: 'PUT', body: { ownerPhone: '+254 711 000 001', deliveryPhone: '0711000002' } });
+  assert.deepEqual([saved.data.ownerPhone, saved.data.deliveryPhone], ['0711000001', '0711000002']);
+
+  texts.length = 0;
+  const g = browser();
+  const body = { name: 'Zawadi', phone: '0712000777', location: 'Zimmerman', house: 'Sunrise Apts', floor: '3', door: '12', pickupDate: tomorrow(), pickupTime: '11:30', items: { [priceId('Basket')]: 1 } };
+  assert.equal((await g('/api/book', { method: 'POST', body: { ...body, house: ' ' } })).data.field, 'house');
+  let r = await g('/api/book', { method: 'POST', body });
+  assert.equal(r.status, 201);
+  assert.equal(texts.length, 2);
+  const theirs = texts.find((t) => t.phone === '0711000002').message;
+  assert.match(theirs, /^Pickup \w+ \d+ \w+ 11:30, order \d{6}-\d+: Zimmerman, Sunrise Apts, floor 3, door 12$/);
+  assert.ok(theirs.includes(r.data.number));
+  const mine = texts.find((t) => t.phone === '0711000001').message;
+  for (const part of [r.data.number, 'Zawadi', '0712000777', '11:30', 'door 12']) assert.ok(mine.includes(part), part);
+  assert.equal(loadOrder(db, 'o.number = ?', r.data.number).location, 'Zimmerman, Sunrise Apts, floor 3, door 12');
+
+  // An account's next booking starts from the same boxes, and a location changed elsewhere wins over them.
+  const c = await customer('0712000778', 'Zuri');
+  await book(c, { house: '5', floor: '', door: '2B' });
+  assert.deepEqual((await c('/api/me')).data.customer.address, { place: 'Zimmerman, Block C', house: '5', floor: '', door: '2B' });
+  await c('/api/my/profile', { method: 'PATCH', body: { name: 'Zuri', location: 'Roysambu' } });
+  assert.equal((await c('/api/me')).data.customer.address.place, 'Roysambu');
+
+  // A failed text doesn't touch the booking; the owner sees why.
+  smsDown = true; texts.length = 0;
+  r = await g('/api/book', { method: 'POST', body });
+  assert.equal(r.status, 201);
+  assert.ok(loadOrder(db, 'o.number = ?', r.data.number));
+  assert.match((await owner('/api/owner/texts')).data.last.delivery.problem, /no credit/);
+  assert.equal((await owner('/api/owner/texts/test', { method: 'POST', body: { to: 'owner' } })).status, 502);
+  smsDown = false;
+  assert.equal((await owner('/api/owner/texts/test', { method: 'POST', body: { to: 'owner' } })).status, 200);
+  assert.equal(texts.length, 1);
+
+  // An order added by an employee texts the owner only, pickup or not; the owner's own orders text nobody.
+  texts.length = 0;
+  const shop = { name: 'Zuri', phone: '0712000778', service: 'drop', items: { [priceId('Basket')]: 1 } };
+  assert.equal((await jane('/api/staff/orders', { method: 'POST', body: shop })).status, 201);
+  assert.equal((await jane('/api/staff/orders', { method: 'POST', body: { ...shop, service: 'delivery', location: 'Roysambu', pickupAt: `${tomorrow()}T10:00` } })).status, 201);
+  assert.equal((await owner('/api/staff/orders', { method: 'POST', body: shop })).status, 201);
+  assert.deepEqual(texts.map((t) => t.phone), ['0711000001', '0711000001']);
+  assert.match(texts[0].message, / by Jane: Zuri 0712000778, at the shop /);
+  assert.match(texts[1].message, /10:00, Roysambu /);
+});
+
+test('texts stay within 160 plain characters, and never give the delivery person a phone number', () => {
+  const long = { place: 'Zimmerman, kwa “Mama Njoki” – '.repeat(8), house: 'B'.repeat(40), floor: '3', door: '12' };
+  for (const t of [deliveryText({ number: '020127-101', when: 'Mon, 4 Jan, 10:00', address: long }), ownerText({ number: '020127-101', name: 'Wanjirũ 😀 '.repeat(9), phone: '0712345678', when: 'Mon, 4 Jan, 10:00', address: long })]) {
+    assert.ok(t.length <= 160, t.length); assert.match(t, /^[\x20-\x7e]+$/); assert.match(t, /floor 3, door 12/);
+  }
+  for (const p of ['0712345678', '+254 712 345 678', '0712-345-678', '712345678'])
+    assert.equal(deliveryText({ number: '020127-01', when: 'Mon, 4 Jan, 10:00', address: { place: `Zimmerman call ${p} please`, house: '4', floor: '', door: '' } }), 'Pickup Mon 4 Jan 10:00, order 020127-01: Zimmerman call please, house 4');
+});
+
+test('the SMS company: what is sent, and a refusal even with a 200 answer', async () => {
+  assert.equal(smsFromEnv({}), null);
+  let sent, answer = { status: true, responseCode: '0200' };
+  const send = smsFromEnv({ SMS_TOKEN: 'mbs_x' }, async (url, o) => { sent = { url, ...o }; return new Response(JSON.stringify(answer)); });
+  await send('0711000001', 'hi');
+  assert.equal(sent.headers.Authorization, 'Bearer mbs_x');
+  assert.deepEqual(JSON.parse(sent.body), { senderID: 'MOBILESASA', phone: '0711000001', message: 'hi' });
+  answer = { status: false, responseCode: '0402', message: 'x' };
+  await assert.rejects(send('0711000001', 'hi'), /no credit/);
 });

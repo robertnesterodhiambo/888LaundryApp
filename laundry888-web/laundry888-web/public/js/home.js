@@ -26,7 +26,8 @@ else {
     $('#who-line').hidden = true;
   } else {
     $('#who').textContent = `${me.customer.name} (${me.customer.phone})`;
-    form.location.value = me.customer.location || '';
+    const a = me.customer.address;
+    form.location.value = a.place; form.house.value = a.house; form.floor.value = a.floor; form.door.value = a.door;
   }
   // Only open days and times can be chosen. After closing time, the first choice is tomorrow.
   const hours = pub.business.hours;
@@ -65,7 +66,8 @@ else {
     clearErrors(form);
     const btn = form.querySelector('button[type=submit]');
     const body = {
-      location: form.location.value, pickupDate: form.pickupDate.value, pickupTime: form.pickupTime.value,
+      location: form.location.value, house: form.house.value, floor: form.floor.value, door: form.door.value,
+      pickupDate: form.pickupDate.value, pickupTime: form.pickupTime.value,
       notes: form.notes.value, offerCode: form.offerCode.value, items: readItems(form), weighLater: form.weighLater.checked,
       ...(guest ? { name: form.name.value, phone: form.phone.value } : {}),
     };

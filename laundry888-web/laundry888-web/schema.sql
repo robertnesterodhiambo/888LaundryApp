@@ -47,11 +47,18 @@ CREATE TABLE IF NOT EXISTS customers (
   name         TEXT    NOT NULL,
   phone        TEXT    NOT NULL,
   location     TEXT    NOT NULL DEFAULT '',
+  address      TEXT    NOT NULL DEFAULT '',          -- last booking's location in parts, as JSON: place, house, floor, door
   wants_offers INTEGER NOT NULL DEFAULT 0,
   code         TEXT    NOT NULL DEFAULT '',          -- staff-only code name, e.g. MAMA-JOY (never shown to the customer)
   created_at   TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 );
 CREATE INDEX IF NOT EXISTS customers_phone ON customers(phone);
+
+-- Things the owner changes in the app, such as the phones that get a text for each new order.
+CREATE TABLE IF NOT EXISTS settings (
+  key   TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS prices (
   id         INTEGER PRIMARY KEY,
