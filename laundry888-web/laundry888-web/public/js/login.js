@@ -5,7 +5,9 @@ const me = await session();
 const nextParam = new URLSearchParams(location.search).get('next') || '';
 const safeNext = /^\/(?![\/\\])[\w\-/#.?=&]*$/.test(nextParam) ? nextParam : '';
 const home = (role) => (role === 'customer' ? '/account' : '/staff');
-if (me.user) location.replace(safeNext || home(me.user.role));
+const fits = (role) => safeNext && (role === 'customer') !== safeNext.startsWith('/staff');
+// A customer sent here by the staff page stays, to log in as staff. Sending them back would go round in circles.
+if (me.user && !(me.user.role === 'customer' && safeNext.startsWith('/staff'))) location.replace(safeNext || home(me.user.role));
 
 const form = $('#f');
 passwordToggles(form);
@@ -14,8 +16,7 @@ form.addEventListener('submit', async (e) => {
   clearErrors(form);
   try {
     const r = await api('/login', { method: 'POST', body: { username: form.username.value, password: form.password.value } });
-    const fits = safeNext && (r.role === 'customer' ? !safeNext.startsWith('/staff') : safeNext.startsWith('/staff'));
-    location.href = fits ? safeNext : home(r.role);
+    location.href = fits(r.role) ? safeNext : home(r.role);
   } catch (err) {
     showErrors(form, err);
     form.password.value = '';
