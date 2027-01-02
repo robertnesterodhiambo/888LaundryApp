@@ -2,7 +2,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { openDb, seedPrices } from '../lib/db.js';
-import { hashPassword } from '../lib/auth.js';
+import { hashPassword, ensureRootAdmin } from '../lib/auth.js';
 import { createApp } from '../server.js';
 import { nairobiDate, slotProblem } from '../lib/logic.js';
 
@@ -693,4 +693,81 @@ test('employees see orders in progress with the first counted on top', async () 
   await count(a, 7);
   assert.deepEqual(await names(s), [c, a, d, b]);
   assert.deepEqual(await names(owner), [a, b, c, d]); // the owner's list stays in the order received
+});
+
+test('the owner deletes an order at any step; it leaves every list and total but stays archived', async () => {
+  const owner = await staffLogin('owner', 'Owner-pass-123'), jane = await staffLogin();
+  const c = await customer('0766000001', 'Delia Gone');
+  const money = async () => { const d = (await owner('/api/owner/money')).data; return [d.today, d.month, d.owingTotal, d.payments.length, d.byPerson.reduce((a, p) => a + p.total, 0), (await owner('/api/owner/expenses')).data.takings]; };
+  const before = await money();
+  const nums = [];
+  for (const status of ['pending', 'washing', 'completed', 'cancelled']) {
+    const { number } = (await book(c)).data;
+    nums.push(number);
+    await owner(`/api/staff/orders/${number}/pieces`, { method: 'PUT', body: { pieces: { shirts: 2 } } });
+    if (status !== 'pending') assert.equal((await owner(`/api/staff/orders/${number}/status`, { method: 'POST', body: { action: 'set', status } })).status, 200, status);
+  }
+  const pay = (n) => owner(`/api/staff/orders/${n}/payments`, { method: 'POST', body: { amount: 500, method: 'mpesa', code: 'UDL9T6KXU1' } });
+  assert.equal((await pay(nums[1])).status, 201);
+  assert.notDeepEqual(await money(), before);
+
+  assert.equal((await jane(`/api/owner/orders/${nums[0]}`, { method: 'DELETE' })).status, 403);
+  assert.equal((await c(`/api/owner/orders/${nums[0]}`, { method: 'DELETE' })).status, 403);
+  for (const n of nums) assert.equal((await owner(`/api/owner/orders/${n}`, { method: 'DELETE' })).status, 200);
+  assert.equal((await owner(`/api/owner/orders/${nums[0]}`, { method: 'DELETE' })).status, 404);
+
+  assert.deepEqual(await money(), before);
+  for (const f of ['active', 'pending', 'unpaid', 'done', 'all']) assert.equal((await owner(`/api/staff/orders?filter=${f}&q=Delia`)).data.orders.length, 0, f);
+  assert.equal((await owner(`/api/staff/orders/${nums[1]}`)).status, 404);
+  assert.equal((await pay(nums[1])).status, 404);
+  assert.deepEqual((await c('/api/my/orders')).data, { active: [], past: [] });
+  assert.equal((await browser()('/api/track', { method: 'POST', body: { number: nums[0], phone: '0766000001' } })).status, 404);
+  assert.equal((await owner('/api/owner/customers?q=Delia')).data.customers[0].orders, 0);
+
+  // The number is not reused, and the M-Pesa code can go on the right order.
+  const again = (await book(c)).data.number;
+  assert.ok(!nums.includes(again));
+  assert.equal((await pay(again)).status, 201);
+  const kept = db.prepare('SELECT o.id, o.deleted_at, (SELECT COUNT(*) FROM payments p WHERE p.order_id = o.id) n FROM orders o WHERE number = ?').get(nums[1]);
+  assert.ok(kept.deleted_at && kept.n === 1);
+});
+
+test('deleted orders open only for the owner with the Root_Admin login, on that login only', async () => {
+  const owner = await staffLogin('owner', 'Owner-pass-123'), jane = await staffLogin();
+  const unlock = (b, password, username = 'Root_Admin') => b('/api/owner/deleted/unlock', { method: 'POST', body: { username, password } });
+  assert.match((await unlock(owner, 'test-root-1')).data.error, /not set up/);
+  assert.equal(await ensureRootAdmin(db, ''), false);
+  await ensureRootAdmin(db, 'test-root-1');
+  assert.doesNotMatch(db.prepare('SELECT password_hash h FROM super_admins').get().h, /test-root/);
+
+  assert.equal((await owner('/api/owner/deleted')).status, 423);
+  assert.equal((await unlock(jane, 'test-root-1')).status, 403);
+  assert.equal((await unlock(owner, 'wrong')).status, 400);
+  assert.equal((await unlock(owner, 'Owner-pass-123', 'owner')).status, 400);
+  assert.equal((await unlock(owner, 'test-root-1', 'root_admin')).status, 200);
+  const { orders } = (await owner('/api/owner/deleted?q=Delia')).data;
+  assert.equal(orders.length, 4);
+  assert.equal(orders[0].deletedBy, 'Robert');
+  const washed = orders.find((o) => o.status === 'washing');
+  const full = (await owner(`/api/owner/deleted/${washed.number}`)).data.order;
+  assert.ok(full.payments[0].code === 'UDL9T6KXU1' && full.pieces.total === 2 && full.history.length === 2);
+
+  // Another login of the same owner stays locked; Lock, time running out and a new password all close it.
+  assert.equal((await (await staffLogin('owner', 'Owner-pass-123'))('/api/owner/deleted')).status, 423);
+  await owner('/api/owner/deleted/lock', { method: 'POST' });
+  assert.equal((await owner(`/api/owner/deleted/${washed.number}`)).status, 423);
+  await unlock(owner, 'test-root-1');
+  db.exec("UPDATE sessions SET archive_until = '2020-01-01T00:00:00.000Z' WHERE archive_until IS NOT NULL");
+  assert.equal((await owner('/api/owner/deleted')).status, 423);
+  await unlock(owner, 'test-root-1');
+  await ensureRootAdmin(db, 'test-root-1'); // a normal restart changes nothing
+  assert.equal((await owner('/api/owner/deleted')).status, 200);
+  await ensureRootAdmin(db, 'test-root-2');
+  assert.equal((await owner('/api/owner/deleted')).status, 423);
+
+  // It can't log in to the site, and guessing is stopped even when many guesses are sent at once.
+  assert.equal((await browser()('/api/login', { method: 'POST', body: { username: 'Root_Admin', password: 'test-root-2' } })).status, 400);
+  const tries = await Promise.all(Array.from({ length: 12 }, () => unlock(owner, 'nope')));
+  assert.equal(tries.filter((r) => r.status === 400).length, 5);
+  assert.equal((await unlock(owner, 'test-root-2')).status, 429);
 });

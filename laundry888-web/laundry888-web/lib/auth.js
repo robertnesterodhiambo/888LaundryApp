@@ -66,7 +66,7 @@ export function endSession(db, req, res) {
 
 /** Middleware: puts the logged-in user (or null) on req.user. */
 export function loadUser(db) {
-  const q = db.prepare(`SELECT u.id, u.username, u.role, u.name, c.id AS customer_id
+  const q = db.prepare(`SELECT u.id, u.username, u.role, u.name, c.id AS customer_id, s.token AS session, s.archive_until
     FROM sessions s JOIN users u ON u.id = s.user_id LEFT JOIN customers c ON c.user_id = u.id
     WHERE s.token = ? AND s.expires_at > ? AND u.active = 1`);
   return (req, _res, next) => {
@@ -91,6 +91,37 @@ export function requireStaff(req, res, next) {
 export function requireOwner(req, res, next) {
   if (!req.user) return res.status(401).json({ error: 'Please log in.' });
   if (req.user.role !== 'owner') return res.status(403).json({ error: 'Only the owner can do this.' });
+  next();
+}
+
+// ---------- the Root_Admin login, which opens Deleted orders ----------
+export const ROOT_ADMIN = 'Root_Admin';
+const ARCHIVE_MINUTES = 15;
+
+/** Creates Root_Admin, or gives it the new password when ROOT_ADMIN_PASSWORD was changed. Runs at every start. */
+export async function ensureRootAdmin(db, password = process.env.ROOT_ADMIN_PASSWORD) {
+  const row = db.prepare('SELECT password_hash FROM super_admins WHERE username = ?').get(ROOT_ADMIN);
+  if (!password) return !!row;
+  if (row && await checkPassword(password, row.password_hash)) return true;
+  db.prepare(`INSERT INTO super_admins (username, password_hash, updated_at) VALUES (?, ?, ?)
+    ON CONFLICT(username) DO UPDATE SET password_hash = excluded.password_hash, updated_at = excluded.updated_at`)
+    .run(ROOT_ADMIN, await hashPassword(password), new Date().toISOString());
+  db.exec('UPDATE sessions SET archive_until = NULL');
+  return true;
+}
+
+/** Checks the Root_Admin login and opens Deleted orders for this one login, for a few minutes. */
+export async function openArchive(db, user, username, password) {
+  const row = db.prepare('SELECT password_hash FROM super_admins WHERE username = ?').get(username);
+  if (!row || !await checkPassword(password, row.password_hash)) return false;
+  db.prepare('UPDATE sessions SET archive_until = ? WHERE token = ?')
+    .run(new Date(Date.now() + ARCHIVE_MINUTES * 60e3).toISOString(), user.session);
+  return true;
+}
+export const closeArchive = (db, user) => db.prepare('UPDATE sessions SET archive_until = NULL WHERE token = ?').run(user.session);
+
+export function requireArchive(req, res, next) {
+  if (!(req.user?.archive_until > new Date().toISOString())) return res.status(423).json({ error: 'Enter the Root_Admin login to see deleted orders.' });
   next();
 }
 

@@ -17,7 +17,17 @@ CREATE TABLE IF NOT EXISTS users (
 CREATE TABLE IF NOT EXISTS sessions (
   token      TEXT PRIMARY KEY,                      -- stored as a SHA-256 hash, never the raw cookie
   user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  expires_at TEXT    NOT NULL
+  expires_at TEXT    NOT NULL,
+  archive_until TEXT                                -- until when this login may see deleted orders (after the Root_Admin password)
+);
+
+-- The separate login that opens Deleted orders. It can't log in to the site itself.
+-- The password comes from ROOT_ADMIN_PASSWORD in the .env file; only its hash is stored.
+CREATE TABLE IF NOT EXISTS super_admins (
+  id            INTEGER PRIMARY KEY,
+  username      TEXT    NOT NULL UNIQUE COLLATE NOCASE,
+  password_hash TEXT    NOT NULL,
+  updated_at    TEXT    NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS customers (
@@ -76,7 +86,9 @@ CREATE TABLE IF NOT EXISTS orders (
   priced_at    TEXT,                                 -- when the shop set the bill; after that only the owner can change it
   created_by   INTEGER REFERENCES users(id) ON DELETE SET NULL,
   created_at   TEXT    NOT NULL,
-  updated_at   TEXT    NOT NULL
+  updated_at   TEXT    NOT NULL,
+  deleted_at   TEXT,                                 -- set = deleted by the owner: archived, shown only under Deleted orders
+  deleted_by   INTEGER REFERENCES users(id) ON DELETE SET NULL
 );
 CREATE INDEX IF NOT EXISTS orders_status ON orders(status);
 CREATE INDEX IF NOT EXISTS orders_customer ON orders(customer_id);

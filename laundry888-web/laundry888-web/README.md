@@ -38,6 +38,9 @@ A web app for the laundry. Customers log in to book pickups and follow their ord
 - **Expenses:** record rent, water, electricity, detergent, salaries, transport, repairs and other costs. See the month's money in, expenses and profit, with a breakdown by category.
 - **Payments, prices and offers:** record payments (each one is stamped "Confirmed by" with the name of the account that was logged in, shown on the order, the Money page and the receipt), print receipts, edit prices, create offers, see finished orders and cancel orders.
 
+- **Delete an order:** open it, at any step, and hold **Hold to delete order**. It leaves every list, the customer's account and Track, and its payments leave the Money totals. Nothing is erased: the order is archived in the database, its number is never used again, and its M-Pesa code can be entered on another order.
+- **Deleted orders:** the archive, with each order's items, payments, history, and who deleted it and when. The owner must also enter the **Root_Admin** login to open it. It locks again after 15 minutes, or at once with **Lock**. Five wrong tries lock it for 15 minutes.
+
 ## Run it on your Windows computer
 
 1. Install **Node.js 22 LTS or newer** from nodejs.org. Version 24 LTS is a good choice.
@@ -87,7 +90,12 @@ Optional environment variables (set them before `npm start`):
 | `PORT` | Web port | `3000` |
 | `DB_FILE` | Path of the database file | `data/laundry.db` |
 | `BUSINESS_NAME`, `BUSINESS_PHONE`, `BUSINESS_LOCATION` | Shown on pages | 888 Laundry Mart, 0769404327, Zimmerman, Nairobi |
+| `ROOT_ADMIN_PASSWORD` | Password of the Root_Admin login that opens Deleted orders | none, so Deleted orders can't be opened |
 | `COOKIE_SECURE` | Set to `1` when the site runs on https | off |
+
+`npm start` also reads them from a file named `.env` next to `server.js`, one `NAME=value` per line. That file is never saved to Git.
+
+**Root_Admin** is created in the database the first time the app starts with `ROOT_ADMIN_PASSWORD` set. To change its password, change it in `.env` and restart. Only a hash is stored in the database. Never put the password in the code: the GitHub repository is public.
 
 ## Put it online
 
