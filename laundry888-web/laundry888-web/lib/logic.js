@@ -150,7 +150,7 @@ function decorate(o, lines, payments, events, pieces) {
     subtotal, total, paid, balance: Math.max(0, total - paid),
     // Priced by the shop, or work has started. Items a customer typed while booking online are only an estimate.
     billLocked: lines.length > 0 && (o.source === 'staff' || !!o.priced_at || workStarted(o.service, o.status)),
-    pieces,
+    pieces, spottedAt: events.find((e) => e.status === 'spotting')?.at || null, firstLine: !!o.first_line,
     // The "laundry ready" message never reached the customer, so staff must call.
     ...(o.ready_wa === 'failed' && o.status === 'ready' ? { callCustomer: true } : {}),
     // Owner only: billFor() removes this, and everything that gives it away, for everyone else.
@@ -209,6 +209,10 @@ export function savePieces(db, orderId, counts, userId) {
  *  Counts saved before first_counted_at existed only have counted_at. */
 export const COUNTED_FIRST_SQL = `(SELECT COALESCE(k.first_counted_at, k.counted_at) FROM piece_counts k WHERE k.order_id = o.id) ASC NULLS LAST, o.created_at ASC`;
 
+/** Drying and folding: first spotted comes first. Undoing a step and doing it again keeps the place.
+ *  An order that jumped over spotting takes its place from the first later step it reached. */
+export const SPOTTED_FIRST_SQL = `(SELECT MIN(e.at) FROM status_events e WHERE e.order_id = o.id AND e.status IN ('spotting','washing','drying')) ASC NULLS LAST, o.created_at ASC`;
+
 /** What a customer may see about their own order (no staff names). */
 // Plain words for customers; the shop's own words (Spotting, En route...) stay on the staff side.
 const CUSTOMER_WORDS = {
@@ -225,7 +229,7 @@ export const CUSTOMER_CAN_CHANGE = ['pending', 'confirmed'];
 
 export function customerView(order) {
   const o = billFor(order);
-  const { history, payments, pieces, customer, nextLabel, billLocked, callCustomer, ...rest } = o;
+  const { history, payments, pieces, customer, nextLabel, billLocked, callCustomer, spottedAt, firstLine, ...rest } = o;
   const { code, ...who } = customer; // the code name is for staff only
   return {
     ...rest, customer: who,

@@ -249,6 +249,13 @@ body.app{background:var(--app)}
 /* ---------- order card (staff list) ---------- */
 .ocard{display:grid;gap:8px;text-decoration:none;color:inherit}
 .ocard .head{display:flex;justify-content:space-between;align-items:flex-start;gap:10px}
+/* Drying and folding: one column, so top to bottom is the order the clothes were spotted */
+.line-list{grid-template-columns:minmax(0,640px)}
+.line-item{background:var(--surface);border:1px solid var(--line);border-radius:var(--r);box-shadow:var(--shadow);overflow:hidden}
+.line-item>.card{border:0;border-radius:0;box-shadow:none}
+.line-foot{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:0 14px;padding:6px 18px;border-top:1px solid var(--line)}
+.orders-kpis{grid-template-columns:repeat(4,minmax(0,1fr))}
+@media(max-width:760px){.orders-kpis{grid-template-columns:repeat(2,minmax(0,1fr))!important}}
 .ocard .who{font:700 17px var(--head)}
 .ocard .meta{font-size:13.5px;color:var(--mut)}
 .ocard .foot{display:flex;justify-content:space-between;align-items:center;gap:8px;padding-top:10px;border-top:1px solid var(--line);font-size:14px}
