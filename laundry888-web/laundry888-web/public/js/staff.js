@@ -4,6 +4,7 @@ import {
   showErrors, clearErrors, toast, estimate, itemRowsHtml, readItems, icon, logoHtml, logout, emptyHtml,
   pieceInputsHtml, readPieceInputs, pieceTotal, piecesChipsHtml, slotsFor, firstOpenDay, timeLabel, mpesaBox,
 } from './common.js';
+import { glide, holdToConfirm, openMenu, skeleton, withProgress } from './motion.js';
 
 const nowLocal = () => new Date(Date.now() + 3 * 3600e3).toISOString().slice(0, 16); // shop time (Nairobi)
 
@@ -47,6 +48,7 @@ const MENU = [
   ['orders', 'Orders', 'list'], ['pickups', 'Pickups', 'truck'],
   ...(owner ? [['money', 'Money', 'wallet'], ['expenses', 'Expenses', 'receipt'], ['customers', 'Customers', 'users'], ['prices', 'Prices', 'tag'], ['offers', 'Offers', 'sparkle'], ['team', 'Staff', 'settings']] : []),
 ];
+let closeMore = () => {}; // closes the phone menu if it is open
 if (me.user && me.user.role !== 'customer') {
   $('#side').innerHTML = `${logoHtml('/staff')}
     <a class="new" href="#new">${icon('plus')} New order</a>
@@ -58,19 +60,18 @@ if (me.user && me.user.role !== 'customer') {
       <button type="button" class="js-logout" style="margin-top:8px;padding-left:0">${icon('logout')} Log out</button></div>`;
   const tabs = [['orders', 'Orders', 'list'], ['new', 'New', 'plus'], ['pickups', 'Pickups', 'truck']];
   $('#tabbar').innerHTML = tabs.map(([k, l, i]) => `<a href="#${k}" data-k="${k}">${icon(i)}${l}</a>`).join('') +
-    `<a href="#" id="more">${icon('menu')}More</a>`;
+    `<a href="#" id="more" role="button" aria-expanded="false">${icon('menu')}More</a>`;
   $$('.js-logout').forEach((b) => b.addEventListener('click', logout));
   $('#more').addEventListener('click', (e) => {
     e.preventDefault();
-    let m = $('.more-menu');
-    if (m) return m.remove();
-    m = document.createElement('div');
+    if (e.currentTarget.getAttribute('aria-expanded') === 'true') return closeMore();
+    const m = document.createElement('div');
     m.className = 'more-menu';
     m.innerHTML = MENU.slice(2).map(([k, l, i]) => `<a href="#${k}">${icon(i)} ${l}</a>`).join('') +
       `<a href="/" target="_blank" rel="noopener">${icon('arrow')} Customer site</a><button type="button" class="js-logout">${icon('logout')} Log out (${esc(me.user.name)})</button>`;
-    document.body.append(m);
+    closeMore = openMenu(e.currentTarget, m);
     $('.js-logout', m).addEventListener('click', logout);
-    m.addEventListener('click', (ev) => { if (ev.target.closest('a')) m.remove(); });
+    m.addEventListener('click', (ev) => { if (ev.target.closest('a')) closeMore(); });
   });
 }
 const head = (title, sub = '', actions = '', crumb = '') => `${crumb}<div class="page-head"><div><h1>${title}</h1>${sub ? `<p>${sub}</p>` : ''}</div>${actions ? `<div class="row-btns">${actions}</div>` : ''}</div>`;
@@ -84,14 +85,16 @@ function ownerOnly(fn) {
   return (...a) => (owner ? fn(...a) : (view.innerHTML = '<p class="msg">Only the owner can open this page.</p>'));
 }
 
+const SKELETONS = { orders: 'list', order: 'split', new: 'split', edit: 'split', expenses: 'split' };
 async function route() {
   const [name, arg] = decodeURIComponent(location.hash.slice(1) || 'orders').split('/');
   const fn = routes[name] || ordersView;
   const active = name === 'order' || name === 'edit' ? 'orders' : name;
   $$('#side a[data-k], #tabbar a[data-k]').forEach((a) => { if (a.dataset.k === active) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
-  $('.more-menu')?.remove();
-  view.innerHTML = '<p class="loading">Loading…</p>';
-  try { await fn(arg); } catch (e) {
+  glide($('#side'), 'side');
+  closeMore();
+  const ready = skeleton(view, SKELETONS[name] || (routes[name] ? 'table' : 'list'));
+  try { await fn(arg); ready(); } catch (e) {
     if (e.status === 401) return location.replace('/login?next=/staff');
     view.innerHTML = `<p class="msg">${esc(e.message)}</p>`;
   }
@@ -107,19 +110,29 @@ async function ordersView() {
   const hour = Number(new Date().toLocaleString('en-GB', { hour: 'numeric', hour12: false, timeZone: 'Africa/Nairobi' }));
   const hello = hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening';
   const n = { active: counts.active, pending: counts.pending, ready: counts.ready };
-  view.innerHTML = `${head('Orders', `${hello}, ${esc(me.user.name.split(' ')[0])}.`, `<a class="btn pri" href="#new">${icon('plus')} New order</a>`)}
+  view.innerHTML = `${head('Orders', `${hello}, ${esc(me.user.name.split(' ')[0])}.`, `<a class="btn pri" data-magnetic href="#new">${icon('plus')} New order</a>`)}
     <div class="kpis" style="grid-template-columns:repeat(3,minmax(0,1fr))">
       <a class="kpi" href="#orders" data-f="active"><span class="ic">${icon('basket')}</span><div><b>${counts.active}</b><span>Active orders</span></div></a>
       <a class="kpi warn" href="#orders" data-f="pending"><span class="ic">${icon('alert')}</span><div><b>${counts.pending}</b><span>New bookings</span></div></a>
       <a class="kpi ok" href="#orders" data-f="ready"><span class="ic">${icon('check')}</span><div><b>${counts.ready}</b><span>Ready</span></div></a>
     </div>
-    <div class="tabs">
-      ${tabs.map(([k, l]) => `<a href="#orders" data-f="${k}" aria-current="${k === listState.filter}">${l}${n[k] != null ? ` <span class="n">${n[k]}</span>` : ''}</a>`).join('')}
-      <form id="search"><div class="search">${icon('search')}<input type="search" name="q" value="${esc(listState.q)}" placeholder="Name, code, phone or order number" aria-label="Search orders"></div><button class="btn sm">Search</button></form>
+    <div class="tabs"><div class="seg" id="otabs">
+      ${tabs.map(([k, l]) => `<a href="#orders" data-f="${k}" data-k="${k}" aria-current="${k === listState.filter}">${l}${n[k] != null ? ` <span class="n">${n[k]}</span>` : ''}</a>`).join('')}</div>
+      <form id="search" class="grow-search${listState.q ? ' has-text' : ''}"><div class="search">${icon('search')}<input type="search" name="q" value="${esc(listState.q)}" placeholder="Name, code, phone or order number" aria-label="Search orders"></div><button class="btn sm">Search</button></form>
     </div>
     ${orders.length ? `<div class="cards">${orders.map(orderCard).join('')}</div>` : emptyHtml(listState.q ? 'No orders match your search.' : 'No orders here.', 'list')}`;
-  $$('[data-f]', view).forEach((a) => a.addEventListener('click', (e) => { e.preventDefault(); listState.filter = a.dataset.f; ordersView(); }));
+  $$('[data-f]', view).forEach((a) => a.addEventListener('click', (e) => { e.preventDefault(); listState.filter = a.dataset.f; pickTab($('#otabs'), 'orders', a.dataset.f); ordersView(); }));
+  glide($('#otabs'), 'orders');
   $('#search').addEventListener('submit', (e) => { e.preventDefault(); listState.q = e.target.q.value.trim(); ordersView(); });
+  $('#search').q.addEventListener('input', (e) => {
+    e.target.form.classList.toggle('has-text', !!e.target.value);
+    if (!e.target.value && listState.q) { listState.q = ''; ordersView(); } // cleared: show everything again
+  });
+}
+/** Moves the tab highlight at once, before the server answers. */
+function pickTab(box, key, k) {
+  $$('a', box).forEach((a) => a.setAttribute('aria-current', a.dataset.k === k));
+  glide(box, key);
 }
 const orderCard = (o) => `<a class="card ocard" href="#order/${encodeURIComponent(o.number)}">
   <div class="head"><div><span class="meta">${esc(o.number)} · ${o.service === 'delivery' ? 'Pickup and delivery' : 'Drop-off'}${o.source === 'online' ? ' · booked online' : ''}</span>
@@ -217,7 +230,7 @@ async function orderView(number) {
     wf.addEventListener('submit', async (e) => {
       e.preventDefault(); clearErrors(wf);
       try {
-        const r = await api(`/staff/orders/${encodeURIComponent(o.number)}/items`, { method: 'PUT', body: { items: readItems(wf) } });
+        const r = await withProgress($('.btn.pri', wf), () => api(`/staff/orders/${encodeURIComponent(o.number)}/items`, { method: 'PUT', body: { items: readItems(wf) } }));
         toast(bills ? `Priced: ${ksh(r.order.total)}` : 'Weights saved. The order is priced.'); orderView(number);
       } catch (err) { showErrors(wf, err); }
     });
@@ -237,7 +250,7 @@ async function orderView(number) {
   count.addEventListener('submit', async (e) => {
     e.preventDefault(); clearErrors(count);
     try {
-      await api(`/staff/orders/${encodeURIComponent(o.number)}/pieces`, { method: 'PUT', body: { pieces: readPieceInputs(count) } });
+      await withProgress($('.btn.pri', count), () => api(`/staff/orders/${encodeURIComponent(o.number)}/pieces`, { method: 'PUT', body: { pieces: readPieceInputs(count) } }));
       toast(`Count saved: ${pieceTotal(count)} pieces.`); orderView(number);
     } catch (err) { showErrors(count, err); }
   });
@@ -247,7 +260,7 @@ async function orderView(number) {
   pay?.addEventListener('submit', async (e) => {
     e.preventDefault(); clearErrors(pay);
     try {
-      await api(`/staff/orders/${encodeURIComponent(o.number)}/payments`, { method: 'POST', body: { amount: pay.amount.value, method: pay.method.value, code: pay.code.value } });
+      await withProgress($('.btn.pri', pay), () => api(`/staff/orders/${encodeURIComponent(o.number)}/payments`, { method: 'POST', body: { amount: pay.amount.value, method: pay.method.value, code: pay.code.value } }));
       toast(`Payment of ${ksh(pay.amount.value)} recorded.`); orderView(number);
     } catch (err) { showErrors(pay, err); }
   });
@@ -386,7 +399,7 @@ async function orderFormView(number) {
       ...(o ? {} : { pieces: readPieceInputs($('#pcount')) }),
     };
     try {
-      const r = await api(o ? '/staff/orders/' + encodeURIComponent(o.number) : '/staff/orders', { method: o ? 'PUT' : 'POST', body });
+      const r = await withProgress($('.sum button', f), () => api(o ? '/staff/orders/' + encodeURIComponent(o.number) : '/staff/orders', { method: o ? 'PUT' : 'POST', body }));
       toast(o ? 'Changes saved.' : `Order ${r.number} saved.`);
       location.hash = 'order/' + encodeURIComponent(r.number);
     } catch (err) { showErrors(f, err); }
@@ -405,11 +418,12 @@ async function pickupsView() {
     <td>${field === 'pickupAt' || !bills ? pill(o) : o.balance ? `<span class="owe">${ksh(o.balance)}</span>` : '<span class="paid">Paid</span>'}</td></tr>`).join('')}</tbody></table>`
     : emptyHtml('Nothing here.', 'truck');
   view.innerHTML = `${head('Pickups and deliveries', 'Where the team needs to go.')}
-    <div class="tabs"><a href="#pickups" data-all="0" aria-current="${!pickupsAll}">Today and late</a><a href="#pickups" data-all="1" aria-current="${pickupsAll}">All upcoming</a></div>
+    <div class="tabs"><div class="seg" id="ptabs"><a href="#pickups" data-all="0" data-k="0" aria-current="${!pickupsAll}">Today and late</a><a href="#pickups" data-all="1" data-k="1" aria-current="${pickupsAll}">All upcoming</a></div></div>
     <div class="two" style="grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr))">
       <section><h2>To pick up (${d.collect.length})</h2>${table(d.collect, 'pickupAt', 'Status')}</section>
       <section style="margin-top:0"><h2>To deliver (${d.deliver.length})</h2>${table(d.deliver, 'deliverAt', bills ? 'To collect' : 'Status')}</section></div>`;
-  $$('[data-all]', view).forEach((a) => a.addEventListener('click', (e) => { e.preventDefault(); pickupsAll = a.dataset.all === '1'; pickupsView(); }));
+  $$('[data-all]', view).forEach((a) => a.addEventListener('click', (e) => { e.preventDefault(); pickupsAll = a.dataset.all === '1'; pickTab($('#ptabs'), 'pickups', a.dataset.all); pickupsView(); }));
+  glide($('#ptabs'), 'pickups');
 }
 
 // ---------------- owner: money ----------------
@@ -431,13 +445,14 @@ async function moneyView() {
       <section style="margin-top:0"><h2>Still owed (${ksh(d.owingTotal)})</h2>${d.owing.length ? `<table class="stack"><thead><tr><th>Order</th><th>Customer</th><th>Status</th><th>Owes</th></tr></thead><tbody>${d.owing.map((o) =>
         `<tr><td><a href="#order/${encodeURIComponent(o.number)}">${esc(o.number)}</a></td><td>${esc(o.customer)}</td><td>${esc(o.status)}</td><td class="owe">${ksh(o.balance)}</td></tr>`).join('')}</tbody></table>` : '<p class="msg">Everyone has paid.</p>'}</section></div>
     <section><h2>Payments</h2>
-      <div class="tabs"><a href="#money" data-s="today" aria-current="${moneyShow === 'today'}">Today</a><a href="#money" data-s="month" aria-current="${moneyShow === 'month'}">This month</a></div>
+      <div class="tabs"><div class="seg" id="mtabs"><a href="#money" data-s="today" data-k="today" aria-current="${moneyShow === 'today'}">Today</a><a href="#money" data-s="month" data-k="month" aria-current="${moneyShow === 'month'}">This month</a></div></div>
       ${d.payments.length ? `<div class="scroll"><table><thead><tr><th>Time</th><th>Order</th><th>Customer</th><th>Method</th><th>M-Pesa code</th><th class="num">Amount</th><th>Confirmed by</th></tr></thead><tbody>${d.payments.map((p) =>
         `<tr><td>${esc(fmtTime(p.at))}</td><td><a href="#order/${encodeURIComponent(p.number)}">${esc(p.number)}</a></td><td>${esc(p.customer)}</td><td>${p.method === 'mpesa' ? 'M-Pesa' : 'Cash'}</td><td>${esc(p.code || '—')}</td><td class="num"><b>${ksh(p.amount)}</b></td><td>${esc(p.by || '—')}</td></tr>`).join('')}</tbody></table></div>` : emptyHtml('No payments recorded yet.', 'wallet')}
       ${d.byPerson.length ? `<h3 style="margin-top:18px">Confirmed by each person (${moneyShow === 'today' ? 'today' : 'this month'})</h3><div class="scroll"><table><thead><tr><th>Person</th><th class="num">Payments</th><th class="num">M-Pesa</th><th class="num">Cash</th><th class="num">Total</th></tr></thead><tbody>${d.byPerson.map((b) =>
         `<tr><td><b>${esc(b.name)}</b></td><td class="num">${b.n}</td><td class="num">${ksh(b.mpesa)}</td><td class="num">${ksh(b.cash)}</td><td class="num"><b>${ksh(b.total)}</b></td></tr>`).join('')}</tbody></table></div>` : ''}
     </section>`;
-  $$('[data-s]', view).forEach((a) => a.addEventListener('click', (e) => { e.preventDefault(); moneyShow = a.dataset.s; moneyView(); }));
+  $$('[data-s]', view).forEach((a) => a.addEventListener('click', (e) => { e.preventDefault(); moneyShow = a.dataset.s; pickTab($('#mtabs'), 'money', moneyShow); moneyView(); }));
+  glide($('#mtabs'), 'money');
 }
 
 // ---------------- owner: customers ----------------
@@ -463,8 +478,8 @@ async function customersView() {
       <button class="btn">Show</button></form>
     ${d.customers.length ? `<div class="card flush"><div class="scroll"><table class="stack"><thead><tr><th>Name</th><th>Code</th><th>Phone</th><th>Building or location</th><th>Orders</th><th>Account</th><th>Offers</th><th></th></tr></thead><tbody>${d.customers.map((c) =>
       `<tr><td><b>${esc(c.name)}</b></td><td>${c.code ? `<span class="code-chip">${esc(c.code)}</span>` : '—'}</td><td>${esc(c.phone)}</td><td>${esc(c.location || '—')}</td><td>${c.orders}</td><td>${c.hasAccount ? 'Yes' : '—'}</td><td>${c.wantsOffers ? 'Yes' : 'No'}</td>
-       <td><div class="row-btns"><button class="btn sm" data-edit="${c.id}">Edit</button>${c.hasAccount ? `<button class="btn sm" data-reset="${c.id}" title="For a customer who forgot their password">Reset password</button>` : ''}${!c.hasAccount && accountPhones.has(c.phone) ? `<button class="btn sm" data-link="${c.id}" title="Moves this walk-in's orders into the account with the same phone">Move orders to account</button>` : ''}</div></td></tr>`).join('')}</tbody></table></div></div>` : emptyHtml('No customers match.', 'users')}
-    <p class="small muted" style="margin-top:12px">Customers with an account log in with their phone number, so their phone can't be changed here. "Move orders to account" appears when a walk-in has the same phone as an account: check in person first.</p>`;
+       <td><div class="row-btns"><button class="btn sm" data-edit="${c.id}">Edit</button>${c.hasAccount ? `<button class="btn sm" data-reset="${c.id}" title="For a customer who forgot their password">Hold to reset password</button>` : ''}${!c.hasAccount && accountPhones.has(c.phone) ? `<button class="btn sm" data-link="${c.id}" title="Moves this walk-in's orders into the account with the same phone">Hold to move orders to account</button>` : ''}</div></td></tr>`).join('')}</tbody></table></div></div>` : emptyHtml('No customers match.', 'users')}
+    <p class="small muted" style="margin-top:12px">Customers with an account log in with their phone number, so their phone can't be changed here. "Hold to move orders to account" appears when a walk-in has the same phone as an account: check in person first.</p>`;
   const cf = $('#cust');
   const open = (c) => {
     cf.hidden = false; cf.dataset.id = c?.id ?? '';
@@ -485,19 +500,17 @@ async function customersView() {
     } catch (err) { showErrors(cf, err); }
   });
   $('#cf').addEventListener('submit', (e) => { e.preventDefault(); custState = { offers: e.target.offers.checked, q: e.target.q.value.trim() }; customersView(); });
-  $$('[data-reset]', view).forEach((b) => b.addEventListener('click', async () => {
-    if (b.dataset.armed !== '1') { b.dataset.armed = '1'; b.textContent = 'Tap again to reset'; return; }
+  $$('[data-reset]', view).forEach((b) => holdToConfirm(b, async () => {
     try {
       const { password } = await api(`/owner/customers/${b.dataset.reset}/password`, { method: 'POST' });
       const cell = b.closest('td');
       cell.innerHTML = `<div class="notice" style="margin:0"><span>New password: <b style="font-size:16px;letter-spacing:.02em">${esc(password)}</b><br><span class="small muted">Tell the customer on the phone. They can keep it or call again to change it. It won't be shown again.</span></span></div>`;
     } catch (e) { toast(e.message); }
-  }));
-  $$('[data-link]', view).forEach((b) => b.addEventListener('click', async () => {
-    if (b.dataset.armed !== '1') { b.dataset.armed = '1'; b.textContent = 'Tap again to confirm'; return; }
+  }, 'Keep holding to reset'));
+  $$('[data-link]', view).forEach((b) => holdToConfirm(b, async () => {
     try { await api(`/owner/customers/${b.dataset.link}/link`, { method: 'POST' }); toast('Orders moved to the account.'); customersView(); }
     catch (e) { toast(e.message); }
-  }));
+  }, 'Keep holding to move'));
 }
 
 // ---------------- owner: expenses ----------------
@@ -520,7 +533,7 @@ async function expensesView() {
         <h2>Spending</h2>
         ${d.expenses.length ? `<div class="card flush"><div class="scroll"><table class="stack"><thead><tr><th>Date</th><th>Category</th><th>Details</th><th>Paid by</th><th class="num">Amount</th><th></th></tr></thead><tbody>${d.expenses.map((x) =>
           `<tr><td class="nowrap">${esc(fmtDay(x.day))}</td><td><b>${esc(x.category)}</b></td><td>${esc(x.description || '—')}</td><td>${x.method === 'mpesa' ? 'M-Pesa' : x.method === 'bank' ? 'Bank' : 'Cash'}</td>
-           <td class="num"><b>${ksh(x.amount)}</b></td><td><button class="btn sm danger" data-del="${x.id}">Delete</button></td></tr>`).join('')}</tbody></table></div></div>`
+           <td class="num"><b>${ksh(x.amount)}</b></td><td><button class="btn sm danger" data-del="${x.id}">Hold to delete</button></td></tr>`).join('')}</tbody></table></div></div>`
           : emptyHtml(`No expenses recorded for ${monthName}.`, 'receipt')}
         ${d.byCategory.length ? `<h3 style="margin-top:24px">By category</h3><div class="card"><div class="bars">${d.byCategory.map((c) =>
           `<div class="bar" style="grid-template-columns:150px minmax(0,1fr) 100px"><span>${esc(c.category)}</span><i style="width:${(c.total / top) * 100}%"></i><em>${ksh(c.total)}</em></div>`).join('')}</div></div>` : ''}
@@ -547,8 +560,7 @@ async function expensesView() {
       toast('Expense saved.'); expMonth = ef.day.value.slice(0, 7) || expMonth; expensesView();
     } catch (err) { showErrors(ef, err); }
   });
-  $$('[data-del]', view).forEach((b) => b.addEventListener('click', async () => {
-    if (b.dataset.armed !== '1') { b.dataset.armed = '1'; b.textContent = 'Tap again'; return; }
+  $$('[data-del]', view).forEach((b) => holdToConfirm(b, async () => {
     try { await api('/owner/expenses/' + b.dataset.del, { method: 'DELETE' }); toast('Expense deleted.'); expensesView(); } catch (err) { toast(err.message); }
   }));
 }
@@ -565,7 +577,7 @@ async function pricesView() {
     <label class="checkrow"><input type="checkbox" name="active"${p?.active !== false ? ' checked' : ''}> Shown</label>
     <button class="btn sm ${p ? '' : 'pri'}">${p ? 'Save' : 'Add item'}</button></form>`;
   view.innerHTML = `${head('Prices', 'Changes apply to new orders. Old orders keep the price they were charged.')}
-    <div class="card">${prices.map(row).join('')}<p class="small muted" style="margin:12px 0 0">Untick "Shown" to hide an item without deleting it.</p></div>
+    <div class="card">${prices.map(row).join('')}<p class="small muted" style="margin:12px 0 0">Switch off "Shown" to hide an item without deleting it.</p></div>
     <div class="card" style="margin-top:18px"><h3>Add an item</h3>${row(null)}</div>`;
   $$('.prow', view).forEach((f) => f.addEventListener('submit', async (e) => {
     e.preventDefault(); clearErrors(f);
@@ -590,7 +602,7 @@ async function offersView(editId) {
        <td><div class="row-btns">
          <button class="btn sm" data-toggle="${x.id}" data-on="${x.active ? 0 : 1}">${x.active ? 'Switch off' : 'Switch on'}</button>
          <a class="btn sm" href="#offers/${x.id}">Edit</a>
-         <button class="btn sm danger" data-del="${x.id}" data-used="${x.used}">Delete</button></div></td></tr>`;
+         <button class="btn sm danger" data-del="${x.id}" data-used="${x.used}">Hold to delete</button></div></td></tr>`;
     }).join('')}</tbody></table></div></div>
     <p class="small muted" style="margin-top:10px">Switching off hides an offer and stops its code working; switch it back on any time. Deleting removes it for good. Orders that already used it keep their discount.</p>` : emptyHtml('No offers yet. Create one below.', 'sparkle')}
     <h2 style="margin-top:28px">${o ? 'Edit offer' : 'New offer'}</h2>
@@ -616,18 +628,13 @@ async function offersView(editId) {
       toast(b.dataset.on === '1' ? 'Offer switched on.' : 'Offer switched off.'); offersView(editId);
     } catch (err) { toast(err.message); }
   }));
-  $$('[data-del]', view).forEach((b) => b.addEventListener('click', async () => {
-    if (b.dataset.armed !== '1') {
-      b.dataset.armed = '1';
-      b.textContent = Number(b.dataset.used) ? `Used ${b.dataset.used}×. Tap again to delete` : 'Tap again to delete';
-      return;
-    }
+  $$('[data-del]', view).forEach((b) => holdToConfirm(b, async () => {
     try {
       await api('/owner/offers/' + b.dataset.del, { method: 'DELETE' });
       toast('Offer deleted.');
       if (editId === b.dataset.del) location.hash = 'offers'; else offersView(editId);
     } catch (err) { toast(err.message); }
-  }));
+  }, Number(b.dataset.used) ? `Used ${b.dataset.used}×. Keep holding to delete` : 'Keep holding to delete'));
   const f = $('#off');
   f.addEventListener('submit', async (e) => {
     e.preventDefault(); clearErrors(f);

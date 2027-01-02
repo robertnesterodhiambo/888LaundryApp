@@ -1,4 +1,5 @@
 import { $, $$, api, esc, ksh, session, stepsHtml, progressHtml, pill, lineText, fmtTime, fmtLocal, showErrors, clearErrors, toast, emptyHtml, icon, piecesChipsHtml, slotsFor, firstOpenDay, timeLabel, passwordToggles } from './common.js';
+import { holdToConfirm, skeleton, heartHtml } from './motion.js';
 
 const me = await session();
 if (!me.user) location.replace('/login?next=/account');
@@ -11,6 +12,7 @@ if (booked || kept) {
   $('#booked').textContent = booked
     ? `Booking received. Your order number is ${booked}. We'll confirm your pickup soon, and you'll see each step here.`
     : `Welcome! Your account is ready, and your booking${kept > 1 ? 's are' : ' is'} saved here.`;
+  $('#booked').insertAdjacentHTML('afterbegin', heartHtml());
   history.replaceState(null, '', '/account');
 }
 
@@ -52,7 +54,7 @@ const card = (o) => `<div class="card">
   </div>
   ${o.canChange ? `<div class="order-actions" data-n="${esc(o.number)}">
     <button class="btn sm" type="button" data-act="move">${icon('calendar')} Change pickup time</button>
-    <button class="btn sm danger" type="button" data-act="cancel">Cancel booking</button></div>
+    <button class="btn sm danger" type="button" data-act="cancel">Hold to cancel booking</button></div>
     <form class="resched" data-n="${esc(o.number)}" hidden novalidate>
       <label>New date<input type="date" name="pickupDate"></label>
       <label data-field="pickupTime">New time<select name="pickupTime"></select></label>
@@ -67,12 +69,10 @@ function wireActions(orders) {
   for (const box of $$('.order-actions')) {
     const n = box.dataset.n;
     const form = $(`form.resched[data-n="${CSS.escape(n)}"]`);
-    $('[data-act=cancel]', box).addEventListener('click', async (e) => {
-      const b = e.currentTarget;
-      if (b.dataset.armed !== '1') { b.dataset.armed = '1'; b.textContent = 'Tap again to cancel'; return; }
-      try { await api(`/my/orders/${encodeURIComponent(n)}/cancel`, { method: 'POST' }); toast('Your booking is cancelled.'); load(); }
+    holdToConfirm($('[data-act=cancel]', box), async () => {
+      try { await api(`/my/orders/${encodeURIComponent(n)}/cancel`, { method: 'POST' }); toast('Your booking is cancelled.'); await load(); }
       catch (err) { toast(err.message); }
-    });
+    }, 'Keep holding to cancel');
     $('[data-act=move]', box).addEventListener('click', () => {
       form.hidden = !form.hidden;
       if (form.hidden) return;
@@ -114,7 +114,9 @@ async function load() {
     ${o.endsOn ? `<p class="small">Until ${esc(o.endsOn)}</p>` : ''}</div>`).join('');
 }
 if (me.user?.role === 'customer') {
+  const ready = skeleton($('#active'), 'cards', false);
   await load();
+  ready();
   // Keep the status fresh while the page is open.
   setInterval(() => { if (!document.hidden) load().catch(() => {}); }, 60_000);
 }

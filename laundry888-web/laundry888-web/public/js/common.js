@@ -1,4 +1,6 @@
 // Shared helpers for every page: talking to the server, safe text, money and dates, the top menu.
+import { magneticButtons } from './motion.js';
+
 export const $ = (s, el = document) => el.querySelector(s);
 export const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 
@@ -123,6 +125,7 @@ export async function session() {
   let me = { user: null };
   try { me = await api('/me'); } catch { /* offline */ }
   fillIcons();
+  magneticButtons();
   const nav = $('#nav');
   if (nav) {
     const u = me.user;
@@ -192,12 +195,13 @@ export function estimate(form, linesEl, totEl, showPrices = true) {
   totEl.textContent = showPrices ? ksh(tot) : `${rows.length} item${rows.length === 1 ? '' : 's'}`;
 }
 
-export function itemRowsHtml(prices, values = {}, showPrices = true) {
+/** sliders: adds a slider under items charged by the kilo (wire it with kiloSliders). */
+export function itemRowsHtml(prices, values = {}, showPrices = true, sliders = false) {
   return prices.map((p) => `<div class="item"><div><b>${esc(p.name)}</b><span class="muted">${[showPrices ? ksh(p.price) + (p.unit === 'kg' ? ' per kg' : '') : p.unit === 'kg' ? 'Weighed in kg' : '', p.note ? esc(p.note) : ''].filter(Boolean).join(' · ')}</span></div>
     <label style="display:flex;align-items:center;gap:8px">${p.unit === 'kg' ? 'kg' : 'How many'}
     <input class="qty" type="number" min="0" step="${p.unit === 'kg' ? '0.1' : '1'}" inputmode="${p.unit === 'kg' ? 'decimal' : 'numeric'}" placeholder="0"
       name="item_${p.id}" data-field="item_${p.id}" data-id="${p.id}" data-price="${p.price}" data-unit="${esc(p.unit)}" data-name="${esc(p.name)}"
-      value="${values[p.id] != null ? esc(values[p.id]) : ''}" aria-label="${esc(p.name)}"></label></div>`).join('');
+      value="${values[p.id] != null ? esc(values[p.id]) : ''}" aria-label="${esc(p.name)}"></label>${sliders && p.unit === 'kg' ? `<div class="slide"><output aria-hidden="true"></output><input type="range" min="0" max="30" step="0.5" value="0" aria-label="${esc(p.name)}, kilos"></div>` : ''}</div>`).join('');
 }
 export function readItems(form) {
   const items = {};
