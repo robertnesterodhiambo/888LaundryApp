@@ -1,4 +1,4 @@
-// WhatsApp messages through Mobile Sasa (docs.mobilesasa.com/whatsapp): new pickups to the delivery person, "your laundry is ready" to customers.
+// WhatsApp messages through Mobile Sasa (docs.mobilesasa.com/whatsapp): new orders to the owner and the delivery person, "your laundry is ready" to customers.
 // WhatsApp only lets a business start a chat with wording it has approved, so each message is a template with blanks.
 import { BUSINESS } from './logic.js';
 
@@ -11,6 +11,11 @@ export const TEMPLATES = {
     label: 'New pickup, to the delivery person', name: '888 new pickup v1',
     body: `New laundry pickup for ${BUSINESS.name}. Pickup time: {{1}}. Order: {{2}}. Address: {{3}}. Please collect it on time.`,
     examples: ['Mon 4 Jan 10:00', '040127-02', 'Zimmerman, Sunrise Apts, floor 3, door 12'],
+  },
+  new_order: {
+    label: 'New order, to you', name: '888 new order v1',
+    body: `New order {{1}} for ${BUSINESS.name}. Customer: {{2}}, phone {{3}}. Details: {{4}}. Open Orders in the staff app to see the rest.`,
+    examples: ['040127-02', 'Amina', '0712 345 678', 'Pickup Mon 4 Jan 10:00, Zimmerman, Sunrise Apts, floor 3, door 12'],
   },
   ready_delivery: {
     label: 'Laundry ready, we deliver it', name: '888 ready for delivery v1',
@@ -95,11 +100,12 @@ export function whatsappFromEnv(env = process.env, fetcher = fetch) {
       const r = await call('POST', '/send', { account_uuid: state.account, template_uuid: state.templates[key].uuid, recipients: [phone], params: params.map(blank) });
       if (!(Number(r.accepted) > 0)) throw new Error('WhatsApp refused this phone number');
     },
-    /** True if a message to this phone, sent at or after "since", turned out not to be deliverable (for example no WhatsApp on that phone). */
+    /** Why a message to this phone, sent at or after "since", couldn't be delivered (for example no WhatsApp on that phone), or '' if nothing has failed. */
     async failed(state, phone, since) {
       const data = await call('GET', `/messages?account_uuid=${state.account}&status=failed&search=${phone.slice(-9)}`);
       const rows = Object.values(data).find(Array.isArray) ?? [];
-      return rows.some((m) => m.status === 'failed' && Date.parse(m.created_at) >= since - 5000);
+      const m = rows.find((x) => x.status === 'failed' && Date.parse(x.created_at) >= since - 5000);
+      return m ? safe(m.error) || "it couldn't be delivered to this phone" : '';
     },
   };
 }

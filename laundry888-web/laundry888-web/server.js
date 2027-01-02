@@ -137,6 +137,17 @@ export function createApp(db, { sendMail = null, sendSms = null, whatsapp = null
     try { waLast(who, problem); } catch (e) { console.error(e); }
     return problem;
   }
+  /** Accepted isn't delivered: a phone without WhatsApp is only reported a little later.
+   *  Returns why it failed, '' if nothing failed, or null if Mobile Sasa couldn't be asked. */
+  async function laterFailure(phone, since, waits = recheckAfter) {
+    let why = null;
+    for (const ms of waits) {
+      await new Promise((r) => setTimeout(r, ms).unref());
+      why = await whatsapp.failed(waState(), phone, since).catch(() => null);
+      if (why) return why;
+    }
+    return why;
+  }
   /** A new online pickup: WhatsApp if it works, otherwise a text, so a pickup is never missed. */
   async function tellDelivery({ number, when, address }) {
     const phone = setting(PHONE_SETTING.delivery);
@@ -145,22 +156,42 @@ export function createApp(db, { sendMail = null, sendSms = null, whatsapp = null
     if (!whatsapp || !waState()) return sms();
     const since = Date.now();
     if (await whatsappTo('delivery', 'pickup', phone, [when.replaceAll(',', ''), number, deliveryAddress(address)])) return sms();
-    // Accepted isn't delivered: a phone without WhatsApp is only reported a little later.
-    for (const ms of recheckAfter) {
-      await new Promise((r) => setTimeout(r, ms).unref());
-      if (await whatsapp.failed(waState(), phone, since).catch(() => false)) {
-        waLast('delivery', "it couldn't be delivered to this phone, so a text was sent instead");
-        return sms();
-      }
-    }
+    const why = await laterFailure(phone, since);
+    if (why) { waLast('delivery', `${why}. A text was sent instead`); return sms(); }
   }
+  /** The owner's own WhatsApp copy of a new order. The text goes out either way, so a failure is only noted. */
+  async function tellOwner(params) {
+    const phone = setting(PHONE_SETTING.owner);
+    if (!phone || !whatsapp || !waState()) return;
+    const since = Date.now();
+    if (await whatsappTo('owner', 'new_order', phone, params)) return;
+    const why = await laterFailure(phone, since);
+    if (why) waLast('owner', why);
+  }
+  const saveReadyWa = (orderId, v) => db.prepare('UPDATE orders SET ready_wa = ? WHERE id = ?').run(v, orderId);
+  /** Follows up an accepted "laundry ready" message. If it failed, staff see on the order that they must call. */
+  async function checkReady(orderId, phone, since, waits) {
+    const why = await laterFailure(phone, since, waits);
+    if (why === null) return; // couldn't ask: looked at again when the app next starts
+    saveReadyWa(orderId, why ? 'failed' : 'ok');
+    if (why) waLast('customer', why);
+  }
+  // The host may stop the app before a follow-up is due, so unfinished ones are looked at when it starts.
+  if (whatsapp && waState()) (async () => {
+    for (const o of db.prepare(`SELECT o.id, o.ready_wa, c.phone FROM orders o JOIN customers c ON c.id = o.customer_id
+      WHERE o.ready_wa LIKE '2%' AND o.status = 'ready' AND o.deleted_at IS NULL`).all()) await checkReady(o.id, o.phone, Date.parse(o.ready_wa), recheckAfter.slice(0, 1));
+  })().catch((e) => console.error(e));
   /** Tells the customer once, the first time the order is Ready. Returns what staff should know, or '' when WhatsApp isn't used. */
   function tellReady(o) {
     if (!whatsapp || !waState()) return '';
     if (db.prepare("SELECT COUNT(*) n FROM status_events WHERE order_id = ? AND status = 'ready'").get(o.id).n > 1) return '';
     if (!db.prepare('SELECT wants_whatsapp w FROM customers WHERE id = ?').get(o.customer.id).w) return "The customer hasn't agreed to WhatsApp messages, so call them.";
-    whatsappTo('customer', o.service === 'delivery' ? 'ready_delivery' : 'ready_shop', o.customer.phone, [o.customer.name.split(' ')[0], o.number]);
-    return 'Telling the customer on WhatsApp.';
+    const since = Date.now();
+    whatsappTo('customer', o.service === 'delivery' ? 'ready_delivery' : 'ready_shop', o.customer.phone, [o.customer.name.split(' ')[0], o.number]).then((problem) => {
+      saveReadyWa(o.id, problem ? 'failed' : new Date(since).toISOString());
+      if (!problem) return checkReady(o.id, o.customer.phone, since);
+    }).catch((e) => console.error(e));
+    return "Telling the customer on WhatsApp. If it doesn't reach them, this order will say so.";
   }
   /** Only a clear yes or no changes what the customer agreed to; pages without the tick box send neither. */
   const saveConsent = (customerId, v) => { if (typeof v === 'boolean') db.prepare('UPDATE customers SET wants_whatsapp = ? WHERE id = ?').run(v ? 1 : 0, customerId); };
@@ -174,6 +205,9 @@ export function createApp(db, { sendMail = null, sendSms = null, whatsapp = null
       if (!by && ++texted.n > TEXTED_ORDERS_A_DAY) return console.error(`No text for order ${number}: more than ${TEXTED_ORDERS_A_DAY} online orders today.`);
       const o = loadOrder(db, 'o.number = ?', number);
       if (!by) tellDelivery({ number, when: localWords(o.pickupAt), address }).catch((e) => console.error(e));
+      tellOwner([number, o.customer.name, o.customer.phone,
+        (o.service === 'delivery' ? `Pickup ${o.pickupAt ? localWords(o.pickupAt).replaceAll(',', '') + ', ' : ''}${o.location}` : 'Dropped at the shop') + (by ? `, added by ${by}` : ''),
+      ]).catch((e) => console.error(e));
       textTo('owner', ownerText({
         number, by, name: o.customer.name, phone: o.customer.phone,
         when: o.pickupAt && localWords(o.pickupAt), address: o.service === 'delivery' ? address : null,
@@ -681,6 +715,14 @@ export function createApp(db, { sendMail = null, sendSms = null, whatsapp = null
     res.json({ order: notForEmployee(req, after) ? null : shown(req, after), finished: after.closed, told });
   });
 
+  // Someone has called the customer whose "laundry ready" message failed.
+  staff.post('/orders/:number/called', (req, res) => {
+    const o = loadOrder(db, 'o.number = ?', req.params.number);
+    if (!o || notForEmployee(req, o)) return res.status(404).json({ error: 'Order not found.' });
+    if (o.callCustomer) saveReadyWa(o.id, 'ok');
+    res.json({ ok: true });
+  });
+
   // Owner and employees can record payments. Whoever is logged in is saved as "Confirmed by", and can't change it later.
   staff.post('/orders/:number/payments', (req, res) => {
     const o = loadOrder(db, 'o.number = ?', req.params.number);
@@ -868,7 +910,7 @@ export function createApp(db, { sendMail = null, sendSms = null, whatsapp = null
     return {
       ready: !!whatsapp, on: !!state, shared: state?.shared, price: state?.price,
       messages: state && Object.entries(TEMPLATES).map(([key, t]) => ({ key, label: t.label, body: t.body.replace(/{{(\d)}}/g, (_, i) => t.examples[i - 1]), status: state.templates[key]?.status ?? 'MISSING', reason: state.templates[key]?.reason })),
-      last: Object.fromEntries(['delivery', 'customer'].map((w) => [w, JSON.parse(setting('wa_last_' + w) || 'null')])),
+      last: Object.fromEntries(['owner', 'delivery', 'customer'].map((w) => [w, JSON.parse(setting('wa_last_' + w) || 'null')])),
     };
   };
   /** Runs one of the owner's WhatsApp buttons and shows the company's own reason if it fails. */
@@ -883,11 +925,13 @@ export function createApp(db, { sendMail = null, sendSms = null, whatsapp = null
   owner.post('/whatsapp/setup', waAction(async () => saveWa(await whatsapp.setup())));
   owner.post('/whatsapp/refresh', waAction(async () => { if (waState()) saveWa(await whatsapp.refresh(waState())); }));
   owner.post('/whatsapp/off', waAction(async () => saveSetting('whatsapp', 'null')));
-  owner.post('/whatsapp/test', waAction(async () => {
-    const phone = setting(PHONE_SETTING.delivery);
-    if (!phone) throw new Bad('Save a phone number first.', 'deliveryPhone');
+  owner.post('/whatsapp/test', waAction(async (req) => {
+    const who = req.body?.to === 'owner' ? 'owner' : 'delivery';
+    const phone = setting(PHONE_SETTING[who]);
+    if (!phone) throw new Bad('Save a phone number first.');
     if (!waState()) throw new Bad("WhatsApp isn't set up yet.");
-    const problem = await whatsappTo('delivery', 'pickup', phone, ['TEST, nothing to collect', 'TEST', BUSINESS.location]);
+    const problem = who === 'owner' ? await whatsappTo(who, 'new_order', phone, ['TEST', 'TEST', 'none', 'This is only a test'])
+      : await whatsappTo(who, 'pickup', phone, ['TEST, nothing to collect', 'TEST', BUSINESS.location]);
     if (problem) throw new Error(problem);
   }));
   const textsDto = () => ({

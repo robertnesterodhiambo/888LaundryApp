@@ -1114,7 +1114,7 @@ test('WhatsApp: pickups go there once it works, with a text only when it does no
     const r = await g('/api/book', { method: 'POST', body: { name: 'Wambui', phone: '07130001' + String(++n).padStart(2, '0'), location: 'Zimmerman 0713000999', house: '4', floor: '', door: '9', pickupDate: tomorrow(), pickupTime: '11:30', items: { [priceId('Basket')]: 1 } } });
     assert.equal(r.status, 201);
     await settle();
-    return { number: r.data.number, sms: texts.filter((t) => t.phone === '0711000002').length, wa: wa.sent.length };
+    return { number: r.data.number, sms: texts.filter((t) => t.phone === '0711000002').length, wa: wa.sent.filter((m) => m.to === '0711000002').length };
   };
   assert.equal((await g('/api/public')).data.whatsapp, false);
   wa.forbid = true;
@@ -1122,18 +1122,20 @@ test('WhatsApp: pickups go there once it works, with a text only when it does no
   wa.forbid = false;
   assert.equal((await owner('/api/owner/whatsapp/setup', { method: 'POST' })).status, 200);
   const d = (await owner('/api/owner/whatsapp/setup', { method: 'POST' })).data.whatsapp; // pressing twice sends nothing twice
-  assert.equal(wa.templates.length, 3);
-  assert.deepEqual([d.on, d.shared, d.price, d.messages.map((m) => m.status).join()], [true, true, 2.5, 'PENDING,PENDING,PENDING']);
+  assert.equal(wa.templates.length, 4);
+  assert.deepEqual([d.on, d.shared, d.price, d.messages.map((m) => m.status).join()], [true, true, 2.5, 'PENDING,PENDING,PENDING,PENDING']);
 
   let r = await bookOne();
   assert.deepEqual([r.sms, r.wa], [1, 0]); // not approved yet: text
   wa.approve = 'APPROVED';
   r = await bookOne();
   assert.deepEqual([r.sms, r.wa], [0, 1]); // approved: WhatsApp only, without anyone pressing anything
-  assert.equal(wa.sent[0].to, '0711000002');
-  assert.match(wa.sent[0].params[0], /^\w+ \d+ \w+ 11:30$/);
-  assert.deepEqual(wa.sent[0].params.slice(1), [r.number, 'Zimmerman, house 4, door 9']);
-  assert.equal(texts.length, 1); // the owner's own text stays
+  const theirs = wa.sent.find((m) => m.to === '0711000002'), mine = wa.sent.filter((m) => m.to === '0711000001');
+  assert.match(theirs.params[0], /^\w+ \d+ \w+ 11:30$/);
+  assert.deepEqual(theirs.params.slice(1), [r.number, 'Zimmerman, house 4, door 9']);
+  assert.deepEqual(texts.map((t) => t.phone), ['0711000001']); // the owner gets both
+  assert.deepEqual([mine.length, mine[0].key, ...mine[0].params.slice(0, 2)], [1, TEMPLATES.new_order.name, r.number, 'Wambui']);
+  assert.match(mine[0].params[3], /^Pickup \w+ \d+ \w+ 11:30, Zimmerman 0713000999, house 4, door 9$/);
   wa.refuse = 'Insufficient balance for +254 711 000 002';
   r = await bookOne();
   assert.deepEqual([r.sms, r.wa], [1, 0]);
@@ -1143,7 +1145,18 @@ test('WhatsApp: pickups go there once it works, with a text only when it does no
   r = await bookOne();
   assert.deepEqual([r.sms, r.wa], [1, 1]); // accepted, but never reached the phone
   wa.failed = [];
+  for (const [to, phone] of [['owner', '0711000001'], ['delivery', '0711000002']]) {
+    wa.sent.length = 0;
+    assert.equal((await owner('/api/owner/whatsapp/test', { method: 'POST', body: { to } })).status, 200);
+    assert.deepEqual(wa.sent.map((m) => m.to), [phone]);
+  }
   const jane = await staffLogin();
+  texts.length = 0; wa.sent.length = 0; // added by an employee: the owner only, on both
+  const added = await jane('/api/staff/orders', { method: 'POST', body: { name: 'Wambui', phone: '0713000101', service: 'drop', items: { [priceId('Basket')]: 1 } } });
+  assert.equal(added.status, 201, JSON.stringify(added.data));
+  await settle();
+  assert.deepEqual([...texts.map((t) => t.phone), ...wa.sent.map((m) => m.to)], ['0711000001', '0711000001']);
+  assert.equal(wa.sent[0].params[3], 'Dropped at the shop, added by Jane');
   assert.equal((await jane('/api/owner/whatsapp/off', { method: 'POST' })).status, 403);
 });
 
@@ -1170,10 +1183,36 @@ test('WhatsApp: a customer who agreed is told once when the laundry is ready', a
   r = await move(yes.number, ready);
   assert.match(r.data.told, /Telling the customer/);
   await new Promise((f) => setTimeout(f, 30));
-  assert.deepEqual(wa.sent, [{ key: TEMPLATES.ready_shop.name, to: '0713000202', params: ['Achieng', yes.number] }]);
+  const told = () => wa.sent.filter((m) => m.key === TEMPLATES.ready_shop.name);
+  assert.deepEqual(told(), [{ key: TEMPLATES.ready_shop.name, to: '0713000202', params: ['Achieng', yes.number] }]);
   await move(yes.number, { action: 'back' });
   assert.equal((await move(yes.number, ready)).data.told, '');
-  assert.equal(wa.sent.length, 1);
+  assert.equal(told().length, 1);
+
+  // Refused at once, or failed a little later: staff are told to call until someone has.
+  const settle = () => new Promise((f) => setTimeout(f, 90));
+  const see = async (number) => (await jane('/api/staff/orders/' + number)).data.order.callCustomer;
+  assert.equal(await see(yes.number), undefined);
+  wa.refuse = 'no WhatsApp on this phone';
+  const refused = await order('0713000203', { wantsWhatsapp: true });
+  await move(refused.number, ready); await settle();
+  wa.refuse = '';
+  assert.equal(await see(refused.number), true);
+  assert.equal((await refused.c('/api/my/orders/' + refused.number)).data.order.callCustomer, undefined);
+  assert.equal((await jane(`/api/staff/orders/${refused.number}/called`, { method: 'POST' })).status, 200);
+  assert.equal(await see(refused.number), undefined);
+  wa.failed = [{ status: 'failed', error: 'No payment method.', created_at: new Date(Date.now() + 1000).toISOString() }];
+  const late = await order('0713000204', { wantsWhatsapp: true });
+  await move(late.number, ready); await settle();
+  assert.equal(await see(late.number), true);
+  assert.equal((await owner('/api/owner/texts')).data.whatsapp.last.customer.problem, 'No payment method');
+  // The app was stopped before the follow-up: it is done at the next start.
+  db.prepare('UPDATE orders SET ready_wa = ? WHERE number = ?').run(new Date().toISOString(), late.number);
+  assert.equal(await see(late.number), undefined);
+  createApp(db, { whatsapp: whatsappFromEnv({ SMS_TOKEN: 'mbs_x' }, waApi), recheckAfter: [20] });
+  await settle();
+  assert.equal(await see(late.number), true);
+  wa.failed = [];
 
   // Saying no under My details is kept, and booking from a page without the box doesn't change it.
   await yes.c('/api/my/profile', { method: 'PATCH', body: { name: 'Achieng', location: 'Zimmerman', wantsWhatsapp: false } });

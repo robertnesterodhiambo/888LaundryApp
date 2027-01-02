@@ -151,6 +151,8 @@ function decorate(o, lines, payments, events, pieces) {
     // Priced by the shop, or work has started. Items a customer typed while booking online are only an estimate.
     billLocked: lines.length > 0 && (o.source === 'staff' || !!o.priced_at || workStarted(o.service, o.status)),
     pieces,
+    // The "laundry ready" message never reached the customer, so staff must call.
+    ...(o.ready_wa === 'failed' && o.status === 'ready' ? { callCustomer: true } : {}),
     // Owner only: billFor() removes this, and everything that gives it away, for everyone else.
     ...(o.final_price != null ? { lowered: { from: normal, by: normal - total, who: o.final_by_name || '', at: o.final_at } } : {}),
     ...(o.deleted_at ? { deletedAt: o.deleted_at, deletedBy: o.deleted_by_name || '' } : {}),
@@ -223,7 +225,7 @@ export const CUSTOMER_CAN_CHANGE = ['pending', 'confirmed'];
 
 export function customerView(order) {
   const o = billFor(order);
-  const { history, payments, pieces, customer, nextLabel, billLocked, ...rest } = o;
+  const { history, payments, pieces, customer, nextLabel, billLocked, callCustomer, ...rest } = o;
   const { code, ...who } = customer; // the code name is for staff only
   return {
     ...rest, customer: who,

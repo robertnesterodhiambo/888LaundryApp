@@ -146,6 +146,7 @@ const orderCard = (o) => `<a class="card ocard" href="#order/${encodeURIComponen
   <span class="small">${esc(o.lines.map(lineText).join(', '))}${!o.lines.length ? ` <span class="pill st-pending">Weigh and price</span>` : ''}</span>
   <span class="meta" style="display:flex;gap:6px;align-items:center">${icon('shirt')} ${o.pieces ? `${o.pieces.total} piece${o.pieces.total === 1 ? '' : 's'} counted` : '<span style="color:var(--warn)">Not counted yet</span>'}</span>
   ${o.pickupAt && ['pending', 'confirmed'].includes(o.status) ? `<span class="meta" style="display:flex;gap:6px;align-items:center">${icon('calendar')} Pickup ${esc(fmtLocal(o.pickupAt))}</span>` : ''}
+  ${o.callCustomer ? `<span class="owe small" style="display:flex;gap:6px;align-items:center">${icon('phone')} Call the customer: it's ready</span>` : ''}
   <div class="foot">${bills ? `<span>Total <b>${ksh(o.total)}</b>${o.lowered ? ` <span class="small muted">lowered by ${ksh(o.lowered.by)}</span>` : ''}</span>${o.balance ? `<span class="owe">Owes ${ksh(o.balance)}</span>` : '<span class="paid">Paid</span>'}`
     : `<span class="meta">Received ${esc(fmtTime(o.createdAt))}</span><span class="meta">${esc(o.nextLabel ? 'Next: ' + o.nextLabel : '')}</span>`}</div></a>`;
 
@@ -169,6 +170,7 @@ async function orderView(number) {
         <label data-field="code" id="code-box" hidden style="margin:0"><input name="code" value="${esc(o.customer.code || '')}" maxlength="30" placeholder="e.g. MAMA-JOY" aria-label="Customer code" style="margin:0;min-height:38px;width:170px"></label>
         <button class="btn sm pri" id="code-save" hidden>Save</button>
       </form>
+      ${o.callCustomer ? `<p class="msg" style="margin:6px 0 0;width:100%;background:var(--warn-soft)"><b>Call the customer.</b> The WhatsApp message saying the laundry is ready didn't reach them. Call ${esc(o.customer.phone)}. <button class="btn sm" type="button" id="called" style="margin-left:6px">I've called them</button></p>` : ''}
       ${!o.pieces && !o.closed ? `<p class="msg" style="margin:6px 0 0;width:100%;background:var(--warn-soft)"><b>Not counted yet.</b> Count the clothes in <b>Clothes count</b> before spotting and washing. The order can't move past "In queue" until the count is saved.</p>` : ''}
       ${unpriced ? `<p class="msg" style="margin:6px 0 0;width:100%;background:var(--warn-soft)"><b>Not priced yet.</b> ${o.weighLater ? 'The customer asked us to weigh it. ' : ''}After pickup, weigh it and enter the kilos and items in <b>Weigh and price</b>. It can't go to washing until then.${o.offerTitle && bills ? ` Their promo "${esc(o.offerTitle)}" is applied automatically.` : ''}</p>` : ''}
       ${o.notes ? `<p class="msg" style="margin:6px 0 0;width:100%">Note: ${esc(o.notes)}</p>` : ''}
@@ -246,6 +248,9 @@ async function orderView(number) {
     });
   }
   const cf = $('#codef');
+  $('#called')?.addEventListener('click', async () => {
+    try { await api(`/staff/orders/${encodeURIComponent(o.number)}/called`, { method: 'POST' }); $('#called').closest('.msg').remove(); } catch (e) { toast(e.message); }
+  });
   $('#code-edit').addEventListener('click', () => { $('#code-box').hidden = false; $('#code-save').hidden = false; $('#code-edit').hidden = true; cf.code.focus(); });
   cf.addEventListener('submit', async (e) => {
     e.preventDefault(); clearErrors(cf);
@@ -760,7 +765,7 @@ async function textsView() {
   const phone = (who, label, what) => `<div class="full"><label>${label}<input name="${who}Phone" data-field="${who}Phone" type="tel" inputmode="tel" placeholder="07... (empty = no texts)" value="${esc(d[who + 'Phone'])}"></label>
     <p class="small muted" style="margin:6px 0">${what} ${last(who)}</p>
     <button class="btn sm" type="button" data-test="${who}"${d.ready && d[who + 'Phone'] ? '' : ' disabled'}>Send a test text</button></div>`;
-  view.innerHTML = `${head('Order texts', 'A customer books online: both phones get a text. An employee adds an order: only yours does.')}
+  view.innerHTML = `${head('Order texts', 'A customer books online: you and the delivery person are told. An employee adds an order: only you are.')}
     ${d.ready ? '' : '<p class="msg">The SMS account isn\'t set up yet, so no texts are sent. You can already save the phone numbers.</p>'}
     <form id="xf" class="card" style="max-width:640px" novalidate><p class="msg form-msg" hidden></p>
       <div class="fields">
@@ -770,25 +775,27 @@ async function textsView() {
   const wa = d.whatsapp;
   const STATE = { APPROVED: 'Approved', PENDING: 'Waiting for WhatsApp', REJECTED: 'Refused by WhatsApp', PAUSED: 'Paused by WhatsApp', DISABLED: 'Switched off by WhatsApp', MISSING: 'Not sent for approval' };
   const waLast = (who, name) => { const l = wa.last[who]; return l ? `<p class="small muted" style="margin:6px 0">${name}: ${l.problem ? `<span class="owe">not sent ${esc(fmtTime(l.at))}, ${esc(l.problem)}.</span>` : `accepted ${esc(fmtTime(l.at))}.`}</p>` : ''; };
+  const approved = (key) => wa.messages.some((m) => m.key === key && m.status === 'APPROVED');
   view.insertAdjacentHTML('beforeend', `<h2 style="margin-top:28px">WhatsApp</h2>
     <div class="card" id="wa" style="max-width:640px"><p class="msg form-msg" hidden></p>
-      <p>The delivery person gets new pickups on WhatsApp, with a text only if WhatsApp fails. Customers who agreed are told when their laundry is ready.</p>
+      <p>You get each new order on WhatsApp as well as by text. The delivery person gets new pickups on WhatsApp, with a text only if WhatsApp fails. Customers who agreed are told when their laundry is ready.</p>
       ${!wa.ready ? '<p class="msg">The Mobile Sasa account isn\'t set up yet.</p>' : !wa.on
-        ? `<p class="small muted">Setting up uses Mobile Sasa's shared WhatsApp number, unless you have registered your own, and sends three messages to WhatsApp for approval. Nothing is sent to customers until they agree.</p>
+        ? `<p class="small muted">Setting up uses Mobile Sasa's shared WhatsApp number, unless you have registered your own, and sends its messages to WhatsApp for approval. Nothing is sent to customers until they agree.</p>
           <button class="btn pri" type="button" data-wa="setup">Set up WhatsApp</button>`
         : `${wa.messages.map((m) => `<div style="margin:0 0 14px"><b>${esc(m.label)}</b> <span class="pill ${m.status === 'APPROVED' ? 'st-ready' : 'st-pending'}">${STATE[m.status] || esc(m.status)}</span>
             <p class="small muted" style="margin:4px 0 0">Example: ${esc(m.body)}${m.reason ? ` <span class="owe">Reason: ${esc(m.reason)}</span>` : ''}</p></div>`).join('')}
           <p class="small muted">Sent from ${wa.shared ? "Mobile Sasa's shared number" : 'your own number'}${wa.price ? `, KSh ${wa.price.toFixed(2)} a message` : ''}.</p>
-          ${waLast('delivery', 'Last to the delivery person')}${waLast('customer', 'Last to a customer')}
+          ${waLast('owner', 'Last to you')}${waLast('delivery', 'Last to the delivery person')}${waLast('customer', 'Last to a customer')}
           <div class="row-btns"><button class="btn sm" type="button" data-wa="refresh">Check approval</button>
-            <button class="btn sm" type="button" data-wa="test"${wa.messages[0].status === 'APPROVED' && d.deliveryPhone ? '' : ' disabled'}>Send a test to the delivery person</button>
+            <button class="btn sm" type="button" data-wa="test" data-to="delivery"${approved('pickup') && d.deliveryPhone ? '' : ' disabled'}>Send a test to the delivery person</button>
+            <button class="btn sm" type="button" data-wa="test" data-to="owner"${approved('new_order') && d.ownerPhone ? '' : ' disabled'}>Send a test to you</button>
             ${wa.messages.some((m) => m.status === 'MISSING') ? '<button class="btn sm" type="button" data-wa="setup">Send missing messages for approval</button>' : ''}
             <button class="btn sm" type="button" data-wa="off">Stop using WhatsApp</button></div>`}
     </div>`);
-  const DONE = { setup: 'Sent to WhatsApp for approval.', refresh: 'Checked.', test: 'Test sent. It should arrive in a minute.', off: 'WhatsApp is off. The delivery person gets texts.' };
+  const DONE = { setup: 'Sent to WhatsApp for approval.', refresh: 'Checked.', test: 'Test sent. It should arrive in a minute.', off: 'WhatsApp is off. New orders go out by text only.' };
   $$('[data-wa]', view).forEach((b) => b.addEventListener('click', async () => {
     clearErrors($('#wa'));
-    try { await withProgress(b, () => api('/owner/whatsapp/' + b.dataset.wa, { method: 'POST' })); toast(DONE[b.dataset.wa]); textsView(); }
+    try { await withProgress(b, () => api('/owner/whatsapp/' + b.dataset.wa, { method: 'POST', body: { to: b.dataset.to } })); toast(DONE[b.dataset.wa]); textsView(); }
     catch (err) { showErrors($('#wa'), err); }
   }));
   const f = $('#xf');

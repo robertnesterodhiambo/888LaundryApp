@@ -28,9 +28,11 @@ A web app for the laundry. Customers log in to book pickups and follow their ord
 - The owner sets both phone numbers under **Order texts**, sends a test text there, and sees why a text failed. Each text is kept to 160 characters, so it is charged once. A failed text never stops a booking. At most 100 online orders a day are texted, so fake bookings can't use up the credit.
 
 **WhatsApp**
-- The owner presses **Set up WhatsApp** under Order texts. The app then sends from Mobile Sasa's shared number (or the shop's own, once registered there) and sends its three messages to WhatsApp for approval. They start by themselves once approved. The wording is in `lib/whatsapp.js`.
+- The owner presses **Set up WhatsApp** under Order texts. The app then sends from Mobile Sasa's shared number (or the shop's own, once registered there) and sends its messages to WhatsApp for approval. They start by themselves once approved. The wording is in `lib/whatsapp.js`.
 - New online pickups go to the delivery person on WhatsApp instead of by text. If WhatsApp isn't approved, refuses the message or can't deliver it, the text is sent.
-- The first time an order becomes Ready, the customer is told on WhatsApp, if they agreed: a tick box on the booking form, under My details, on the owner's Customers page and on New order. Otherwise staff are reminded to call.
+- The owner gets every order that texts them on WhatsApp too. The text is always sent.
+- After an update adds a message, press **Send missing messages for approval** there.
+- The first time an order becomes Ready, the customer is told on WhatsApp, if they agreed: a tick box on the booking form, under My details, on the owner's Customers page and on New order. Otherwise staff are reminded to call. If the message is refused, or reported as not delivered within about 6 minutes, the order shows **Call the customer** until someone presses **I've called them**.
 
 **Employees** (staff login)
 - See **only orders that aren't delivered yet**: In progress, New bookings and Ready. Finished orders disappear from their view. **In progress** lists the first order counted at the top, the order clothes go on the line; correcting a count keeps its place, and orders not counted yet are at the bottom.
