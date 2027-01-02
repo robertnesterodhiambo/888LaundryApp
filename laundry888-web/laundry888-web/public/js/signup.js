@@ -17,7 +17,7 @@ form.addEventListener('submit', async (e) => {
   clearErrors(form);
   try {
     const r = await api('/signup', { method: 'POST', body: {
-      name: form.name.value, phone: form.phone.value, location: form.location.value,
+      name: form.name.value, phone: form.phone.value, email: form.email.value, location: form.location.value,
       password: form.password.value, wantsOffers: form.wantsOffers.checked } });
     location.href = r.keptOrders ? '/account?kept=' + r.keptOrders : '/account';
   } catch (err) { showErrors(form, err); }

@@ -5,6 +5,7 @@ import { randomBytes } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openDb, seedPrices } from './lib/db.js';
+import { mailerFromEnv } from './lib/mail.js';
 import { startBackups, snapshot, backupAllowed } from './lib/backup.js';
 import {
   BUSINESS, normalizePhone, validPhone, nairobiDate, nowIso, STATUSES, CLOSED,
@@ -15,6 +16,7 @@ import {
   hashPassword, checkPassword, passwordProblem, startSession, endSession, loadUser, isStaff,
   requireCustomer, requireStaff, requireOwner, sameOriginOnly, tooManyTries, noteFail, clearFails,
   parseCookies, hashToken, tempPassword, ROOT_ADMIN, ensureRootAdmin, openArchive, closeArchive, requireArchive,
+  CODE_MINUTES, maySendCode, newCode, cancelCodes, checkCode, useCode,
 } from './lib/auth.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -58,9 +60,18 @@ function quantities(items, priceRows) {
   if (!out.length) throw new Bad('Add at least one item.', 'items');
   return out;
 }
+/** An email address, or '' if left empty. Only plain addresses, so one field can never name several people. */
+function emailAddress(v) {
+  const s = text(v, 255);
+  if (s && (s.length > 254 || !/^[\w.%+'-]+@[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,}$/i.test(s))) throw new Bad('Enter a valid email, like name@gmail.com.', 'email');
+  return s;
+}
+/** 'amina@gmail.com' -> 'a•••@gmail.com' */
+const maskEmail = (e) => e[0] + '•••' + e.slice(e.lastIndexOf('@'));
 const subtotalOf = (qs) => qs.reduce((a, { price, qty }) => a + Math.round(price.price * qty), 0);
 
-export function createApp(db) {
+/** sendMail sends the password codes; null = no mailbox set up, so customers call the shop instead. */
+export function createApp(db, { sendMail = null } = {}) {
   const app = express();
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
@@ -92,6 +103,7 @@ export function createApp(db) {
     res.json({
       business: { ...BUSINESS, hours: HOURS, hoursText: HOURS_TEXT },
       now: nairobiNowLocal(),
+      resetByEmail: !!sendMail,
       prices: activePrices().map(priceDto),
       offers: offers.filter((o) => member || !o.members_only).map(publicOffer),
       memberOffers: member ? 0 : offers.filter((o) => o.members_only).length,
@@ -103,7 +115,7 @@ export function createApp(db) {
     const u = req.user;
     const customer = u.customer_id ? db.prepare('SELECT id, name, phone, location, wants_offers FROM customers WHERE id = ?').get(u.customer_id) : null;
     res.json({
-      user: { name: u.name, username: u.username, role: u.role },
+      user: { name: u.name, username: u.username, role: u.role, email: db.prepare('SELECT email FROM users WHERE id = ?').get(u.id).email },
       customer: customer && { name: customer.name, phone: customer.phone, location: customer.location, wantsOffers: !!customer.wants_offers },
     });
   });
@@ -114,14 +126,16 @@ export function createApp(db) {
     const location = text(req.body.location);
     const password = String(req.body.password ?? '');
     const errors = {};
+    let email = '';
+    try { email = emailAddress(req.body.email); } catch (e) { errors.email = e.message; }
     if (!name) errors.name = 'Enter your name.';
     if (!validPhone(phone)) errors.phone = 'Enter a Kenyan mobile number, like 0712 345 678.';
     else if (db.prepare('SELECT 1 FROM users WHERE username = ?').get(phone)) errors.phone = 'An account with this number already exists. Try logging in.';
     const pwErr = passwordProblem(password, { username: phone, name });
     if (pwErr) errors.password = pwErr;
     if (Object.keys(errors).length) return res.status(400).json({ errors });
-    const userId = Number(db.prepare("INSERT INTO users (username, password_hash, role, name) VALUES (?, ?, 'customer', ?)")
-      .run(phone, await hashPassword(password), name).lastInsertRowid);
+    const userId = Number(db.prepare("INSERT INTO users (username, password_hash, role, name, email) VALUES (?, ?, 'customer', ?, ?)")
+      .run(phone, await hashPassword(password), name, email).lastInsertRowid);
     // If this phone just booked as a guest (proved by the claim cookie on this device) and used the same
     // number, the account takes over those bookings. Otherwise it starts fresh: a phone number alone
     // isn't proof, so other people's walk-in orders are never attached; the owner can link them.
@@ -159,6 +173,56 @@ export function createApp(db) {
   });
 
   api.post('/logout', (req, res) => { endSession(db, req, res); res.json({ ok: true }); });
+
+  // ---------- forgotten password: a one-time code by email ----------
+  // Customers only. The phone number finds the account; the code goes to the email saved on it, never to one typed here.
+  const customerByPhone = (raw) => {
+    const phone = normalizePhone(raw);
+    if (!validPhone(phone)) throw new Bad('Enter a Kenyan mobile number, like 0712 345 678.', 'phone');
+    return db.prepare("SELECT * FROM users WHERE username = ? AND role = 'customer' AND active = 1").get(phone);
+  };
+  api.post('/password/forgot', async (req, res) => {
+    if (!sendMail) return res.status(503).json({ error: "We can't email codes right now. Call us on 0769 404 327 and we'll reset your password." });
+    const ipKey = 'forgot:' + req.ip;
+    if (tooManyTries(ipKey, 20)) return res.status(429).json({ error: 'Too many tries. Wait 15 minutes and try again.' });
+    noteFail(ipKey);
+    const u = customerByPhone(req.body.phone);
+    if (!u) throw new Bad("We couldn't find an account with this number. Check it, or create a free account.", 'phone');
+    if (!u.email) throw new Bad("This account has no email saved. Call us on 0769 404 327 and we'll reset your password.", 'phone');
+    if (!maySendCode(db, u.id)) return res.status(429).json({ error: 'Too many codes were sent. Try again in an hour, or call us on 0769 404 327.' });
+    const { id, code } = await newCode(db, u.id);
+    try {
+      await sendMail({
+        to: u.email,
+        subject: `Your ${BUSINESS.name} password code`,
+        text: `Your code to set a new password is ${code}\n\nIt works once, for ${CODE_MINUTES} minutes. Nobody from ${BUSINESS.name} will ever ask you for it.\n\nIf you didn't ask for a new password, ignore this email. Your password stays the same.\n\n${BUSINESS.name}\n0769 404 327\n`,
+      });
+    } catch (err) {
+      console.error('Password email not sent:', err.message);
+      db.prepare('DELETE FROM password_codes WHERE id = ?').run(id);
+      return res.status(502).json({ error: "We couldn't send the email. Try again, or call us on 0769 404 327." });
+    }
+    res.json({ sentTo: maskEmail(u.email), minutes: CODE_MINUTES });
+  });
+
+  api.post('/password/reset', async (req, res) => {
+    const u = customerByPhone(req.body.phone);
+    const codeId = u && await checkCode(db, u.id, text(req.body.code, 20).replace(/\s/g, ''));
+    if (!codeId) throw new Bad('That code is wrong or has expired. Check the latest email, or send a new code.', 'code');
+    const pw = String(req.body.password ?? '');
+    const problem = passwordProblem(pw, { username: u.username, name: u.name });
+    if (problem) {
+      db.prepare('UPDATE password_codes SET tries = tries - 1 WHERE id = ?').run(codeId); // the code was right, so this isn't a guess
+      throw new Bad(problem, 'password');
+    }
+    const hash = await hashPassword(pw);
+    if (!useCode(db, codeId)) throw new Bad('That code was already used. Send a new one.', 'code');
+    db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hash, u.id);
+    db.prepare('DELETE FROM sessions WHERE user_id = ?').run(u.id); // log out every phone
+    clearFails('login:' + u.username);
+    startSession(db, res, u.id);
+    res.json({ ok: true });
+  });
 
   api.post('/track', (req, res) => {
     const number = text(req.body.number, 20);
@@ -287,9 +351,23 @@ export function createApp(db) {
     const problem = passwordProblem(pw, { username: u.username, name: u.name });
     if (problem) throw new Bad(problem, 'password');
     db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(await hashPassword(pw), u.id);
+    cancelCodes(db, u.id);
     db.prepare('DELETE FROM sessions WHERE user_id = ?').run(u.id); // log out other phones
     startSession(db, res, u.id);
     res.json({ ok: true });
+  });
+
+  // Whoever controls this email can set a new password, so changing it needs the current one.
+  api.post('/my/email', requireCustomer, async (req, res) => {
+    const email = emailAddress(req.body.email);
+    const key = 'email:' + req.user.id;
+    if (tooManyTries(key)) return res.status(429).json({ error: 'Too many tries. Wait 15 minutes and try again.' });
+    const u = db.prepare('SELECT password_hash FROM users WHERE id = ?').get(req.user.id);
+    if (!await checkPassword(String(req.body.current ?? ''), u.password_hash)) { noteFail(key); throw new Bad('Your current password is not right.', 'current'); }
+    clearFails(key);
+    db.prepare('UPDATE users SET email = ? WHERE id = ?').run(email, req.user.id);
+    cancelCodes(db, req.user.id);
+    res.json({ email });
   });
 
   api.patch('/my/profile', requireCustomer, (req, res) => {
@@ -680,6 +758,7 @@ export function createApp(db) {
     if (!c?.user_id) throw new Bad('This customer has no account, so there is no password to reset.', 'id');
     const pw = tempPassword();
     db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(await hashPassword(pw), c.user_id);
+    cancelCodes(db, c.user_id);
     db.prepare('DELETE FROM sessions WHERE user_id = ?').run(c.user_id);
     clearFails('login:' + db.prepare('SELECT username FROM users WHERE id = ?').get(c.user_id).username);
     res.json({ password: pw });
@@ -852,9 +931,11 @@ export async function start() {
   const rootAdmin = await ensureRootAdmin(db);
   const hasOwner = db.prepare("SELECT 1 FROM users WHERE role = 'owner'").get();
   const port = Number(process.env.PORT) || 3000;
-  return createApp(db).listen(port, () => {
+  const sendMail = mailerFromEnv();
+  return createApp(db, { sendMail }).listen(port, () => {
     console.log(`${BUSINESS.name} is running: http://localhost:${port}`);
     if (!hasOwner) console.log('No owner login yet. Stop the server and run: npm run setup');
+    if (!sendMail) console.log("Password codes can't be emailed yet: add SMTP_HOST, SMTP_USER and SMTP_PASS, then restart.");
     if (!rootAdmin) console.log(`Deleted orders can't be opened yet: add ROOT_ADMIN_PASSWORD to the .env file and restart.`);
   });
 }

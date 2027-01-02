@@ -10,6 +10,7 @@ CREATE TABLE IF NOT EXISTS users (
   password_hash TEXT    NOT NULL,
   role          TEXT    NOT NULL CHECK (role IN ('customer', 'staff', 'owner')),
   name          TEXT    NOT NULL,
+  email         TEXT    NOT NULL DEFAULT '',         -- '' = none; customers' password codes are sent here
   active        INTEGER NOT NULL DEFAULT 1,
   created_at    TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 );
@@ -19,6 +20,16 @@ CREATE TABLE IF NOT EXISTS sessions (
   user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   expires_at TEXT    NOT NULL,
   archive_until TEXT                                -- until when this login may see deleted orders (after the Root_Admin password)
+);
+
+-- One-time codes emailed to customers who forgot their password. Rows are kept for a day to limit how many are sent.
+CREATE TABLE IF NOT EXISTS password_codes (
+  id         INTEGER PRIMARY KEY,
+  user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  code_hash  TEXT    NOT NULL,
+  tries      INTEGER NOT NULL DEFAULT 0,
+  sent_at    TEXT    NOT NULL,
+  expires_at TEXT    NOT NULL
 );
 
 -- The separate login that opens Deleted orders. It can't log in to the site itself.

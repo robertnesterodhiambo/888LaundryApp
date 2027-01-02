@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<title>Forgot password · 888 Laundry Mart</title>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#43338f">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Montserrat:wght@600;700;800&family=Kalam:wght@700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/css/style.css">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+</head>
+<body>
+<header class="top"><div class="wrap"><a class="logo" href="/"><span class="logo-mark">888</span><span>888 Laundry Mart<small>Laundry pickup and delivery</small></span></a><nav id="nav" aria-label="Main"></nav></div></header>
+<div class="auth">
+  <div class="side-art"><h2>Laundry made easy</h2><p style="opacity:.9">Book online, then follow your laundry from pickup to delivery.</p><ul><li><span data-i="calendar"></span>Book a pickup in a minute</li><li><span data-i="clock"></span>See every step: picked up, washing, ready, on the way</li><li><span data-i="tag"></span>Member-only offers and discounts</li><li><span data-i="truck"></span>Free pickup and delivery</li></ul></div>
+  <div class="form-side"><div class="form-box">
+    <h1>Forgot your password?</h1>
+    <form id="ask" novalidate style="margin-top:22px">
+      <p class="muted">Enter your account's phone number. We'll email you a code to set a new password.</p>
+      <p class="msg form-msg" hidden role="alert"></p>
+      <div class="fields" style="grid-template-columns:minmax(0,1fr)">
+        <label>Phone number<input name="phone" data-field="phone" type="tel" inputmode="tel" autocomplete="tel" placeholder="07..." required autofocus></label>
+      </div>
+      <p style="margin-top:20px"><button class="btn pri lg block" type="submit">Email me a code</button></p>
+    </form>
+    <form id="set" novalidate hidden style="margin-top:22px">
+      <p class="muted" id="sent" role="status"></p>
+      <p class="msg form-msg" hidden role="alert"></p>
+      <div class="fields" style="grid-template-columns:minmax(0,1fr)">
+        <label>Code from the email<input name="code" data-field="code" inputmode="numeric" autocomplete="one-time-code" maxlength="10" required></label>
+        <label>New password<input name="password" data-field="password" type="password" autocomplete="new-password" required>
+          <span class="form-note" style="display:block;margin-top:6px;font-weight:400">At least 8 characters, not only numbers.</span></label>
+      </div>
+      <p style="margin-top:20px"><button class="btn pri lg block" type="submit">Save new password</button></p>
+      <p style="text-align:center"><button class="btn sm" type="button" id="again">Send a new code</button></p>
+    </form>
+    <p class="notice" id="call" hidden><span>Call <a href="tel:+254769404327">0769 404 327</a> and we'll reset your password for you.</span></p>
+    <p class="small muted" id="help" style="text-align:center">No email on your account? Call <a href="tel:+254769404327">0769 404 327</a> and we'll reset it for you.</p>
+    <p class="small muted" style="text-align:center"><a href="/login">Back to log in</a></p>
+  </div></div>
+</div>
+<script type="module" src="/js/forgot.js"></script>
+</body>
+</html>

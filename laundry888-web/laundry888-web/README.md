@@ -18,7 +18,7 @@ A web app for the laundry. Customers log in to book pickups and follow their ord
 - **"Not sure how much? We'll weigh it":** customers can book without knowing kilos. The order is flagged for staff to weigh and price at pickup.
 - **Change or cancel:** until the laundry is picked up, customers can cancel or move the pickup themselves from My orders. A moved pickup goes back to waiting for your confirmation.
 - **Guests keep their booking:** after booking as a guest, signing up on the same phone with the same number saves that booking into the new account. Someone signing up with that number on another phone does not get it.
-- **Forgotten password:** the login page says to call the shop. The owner presses **Reset password** on the Customers page and reads the temporary password out, and customers can change it under My details. Every password box has a Show button.
+- **Forgotten password:** the customer presses **Forgot your password?** on the login page and enters their phone number. If the account has an email, the app sends a 6-digit code there, and the customer types it with a new password. A code works once, for 10 minutes and 5 tries. Customers give an email when they sign up (optional), or add it under My details with their current password. Without an email they call the shop: the owner presses **Reset password** on the Customers page and reads the temporary password out. Every password box has a Show button.
 - **Track:** the Track page remembers the order just booked on that phone, and the receipt prints the Track address once the site is online (a `localhost` or Wi-Fi address is left off, because customers can't open it).
 - **Fair limits:** guest bookings are limited per phone number (6 a day), not per internet address, so customers sharing mobile data aren't blocked.
 
@@ -95,6 +95,8 @@ Optional environment variables (set them before `npm start`):
 | `BUSINESS_NAME`, `BUSINESS_PHONE`, `BUSINESS_LOCATION` | Shown on some pages and the receipt | 888 Laundry Mart, 0769404327, Zimmerman, Nairobi |
 | `ROOT_ADMIN_PASSWORD` | Password of the Root_Admin login that opens Deleted orders | none, so Deleted orders can't be opened |
 | `BACKUP_TOKEN` | Secret of at least 32 characters that lets the Google Drive script fetch a daily copy | none, so nothing can fetch it |
+| `SMTP_HOST`, `SMTP_USER`, `SMTP_PASS` | The mailbox that sends password codes: its server, full address and password | none, so customers call the shop |
+| `SMTP_PORT` | `587`, or `465` if the provider says so. Always encrypted | 587 |
 | `COOKIE_SECURE` | Set to `1` when the site runs on https | off |
 
 `npm start` also reads them from a file named `.env` next to `server.js`, one `NAME=value` per line. That file is never saved to Git.
@@ -121,6 +123,7 @@ server.js            web server and all API routes
 app.cjs              startup file for cPanel hosting
 lib/db.js            opens data/laundry.db and loads the price list
 lib/logic.js         order steps, totals, offers, order numbers
+lib/mail.js          sends password codes by email
 lib/auth.js          passwords, login sessions, who can do what
 schema.sql           the database tables
 scripts/setup.js     npm run setup: creates the owner login

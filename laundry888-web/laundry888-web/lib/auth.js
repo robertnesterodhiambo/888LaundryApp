@@ -1,5 +1,5 @@
 // Passwords (scrypt), login sessions (cookie + database) and access checks.
-import { scrypt, randomBytes, timingSafeEqual, createHash } from 'node:crypto';
+import { scrypt, randomBytes, randomInt, timingSafeEqual, createHash } from 'node:crypto';
 export const hashToken = (t) => createHash('sha256').update(t).digest('hex');
 
 const COOKIE = 'sid';
@@ -146,6 +146,38 @@ export function noteFail(key, windowMs = 15 * 60e3) {
   else f.count++;
 }
 export const clearFails = (key) => fails.delete(key);
+
+// ---------- one-time codes for a forgotten password ----------
+export const CODE_MINUTES = 10;
+const CODE_TRIES = 5;
+const ago = (ms) => new Date(Date.now() - ms).toISOString();
+
+/** False when too many codes were sent: to this account, or by the whole site (so the mailbox isn't blocked). */
+export function maySendCode(db, userId) {
+  db.prepare('DELETE FROM password_codes WHERE sent_at < ?').run(ago(86400e3));
+  const sent = (since, id = null) => db.prepare('SELECT COUNT(*) n FROM password_codes WHERE sent_at > ? AND (? IS NULL OR user_id = ?)').get(since, id, id).n;
+  return sent(ago(3600e3), userId) < 3 && sent(ago(86400e3), userId) < 8 && sent(ago(3600e3)) < 40;
+}
+
+/** Makes a new 6-digit code. Older codes of this account stop working. */
+export async function newCode(db, userId) {
+  const code = String(randomInt(1_000_000)).padStart(6, '0');
+  const hash = await hashPassword(code);
+  cancelCodes(db, userId);
+  const id = Number(db.prepare('INSERT INTO password_codes (user_id, code_hash, sent_at, expires_at) VALUES (?, ?, ?, ?)')
+    .run(userId, hash, ago(0), ago(-CODE_MINUTES * 60e3)).lastInsertRowid);
+  return { id, code };
+}
+export const cancelCodes = (db, userId) => db.prepare("UPDATE password_codes SET expires_at = '' WHERE user_id = ?").run(userId);
+
+/** Checks a code. Each check uses up one of its tries, counted first so parallel guesses can't slip through. */
+export async function checkCode(db, userId, code) {
+  const row = db.prepare(`UPDATE password_codes SET tries = tries + 1 WHERE user_id = ? AND expires_at > ? AND tries < ?
+    RETURNING id, code_hash`).get(userId, ago(0), CODE_TRIES);
+  return row && await checkPassword(code, row.code_hash) ? row.id : null;
+}
+/** Uses the code up. False if it was already used. */
+export const useCode = (db, id) => db.prepare("UPDATE password_codes SET expires_at = '' WHERE id = ? AND expires_at > ?").run(id, ago(0)).changes === 1;
 
 /** A readable temporary password, e.g. "Kumi-4827-Safi". */
 export function tempPassword() {

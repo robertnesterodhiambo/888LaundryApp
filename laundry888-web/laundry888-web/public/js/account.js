@@ -28,6 +28,16 @@ pwf.addEventListener('submit', async (e) => {
     pwf.reset(); toast('Password changed.');
   } catch (err) { showErrors(pwf, err); }
 });
+const emf = $('#emf');
+passwordToggles(emf);
+emf.email.value = me.user?.email || '';
+emf.addEventListener('submit', async (e) => {
+  e.preventDefault(); clearErrors(emf);
+  try {
+    const { email } = await api('/my/email', { method: 'POST', body: { email: emf.email.value, current: emf.current.value } });
+    emf.reset(); emf.email.value = email; toast(email ? 'Email saved.' : 'Email removed.');
+  } catch (err) { showErrors(emf, err); }
+});
 const pf = $('#profile');
 pf.name.value = c.name || '';
 pf.location.value = c.location || '';
