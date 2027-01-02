@@ -112,7 +112,8 @@ CREATE TABLE IF NOT EXISTS orders (
   receipt_at   TEXT,                                 -- when that first receipt was printed
   final_price  INTEGER,                              -- lower total the owner agreed with the customer; NULL = the normal bill
   final_by     INTEGER REFERENCES users(id) ON DELETE SET NULL,
-  final_at     TEXT
+  final_at     TEXT,
+  ready_wa     TEXT                                  -- "laundry ready" on WhatsApp: the time it was accepted, then 'ok' or 'failed' (staff must call)
 );
 CREATE INDEX IF NOT EXISTS orders_status ON orders(status);
 CREATE INDEX IF NOT EXISTS orders_customer ON orders(customer_id);

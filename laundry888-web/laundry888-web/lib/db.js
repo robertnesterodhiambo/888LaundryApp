@@ -47,6 +47,7 @@ function migrate(db) {
   if (!ocols.includes('final_price')) db.exec('ALTER TABLE orders ADD COLUMN final_price INTEGER');
   if (!ocols.includes('final_by')) db.exec('ALTER TABLE orders ADD COLUMN final_by INTEGER REFERENCES users(id) ON DELETE SET NULL');
   if (!ocols.includes('final_at')) db.exec('ALTER TABLE orders ADD COLUMN final_at TEXT');
+  if (!ocols.includes('ready_wa')) db.exec('ALTER TABLE orders ADD COLUMN ready_wa TEXT');
   const paycols = db.prepare('PRAGMA table_info(payments)').all().map((c) => c.name);
   if (!paycols.includes('returned')) db.exec('ALTER TABLE payments ADD COLUMN returned INTEGER NOT NULL DEFAULT 0');
   const scols = db.prepare('PRAGMA table_info(sessions)').all().map((c) => c.name);
