@@ -1325,6 +1325,40 @@ test('Check codes: messages come in safely, and codes that do not match are flag
   assert.deepEqual([(await row('UC41OVERP1')).status, (await row('UC41OVERP1')).flag, (await row('UC41OVERP1')).bill], ['over', 'Paid KSh 50 more than the bill', 600]);
   assert.ok(small);
 
+  // Marked fake: off the totals and unpaid everywhere, until the owner says it is legit.
+  const { number: fk } = (await owner('/api/staff/orders', { method: 'POST', body: { name: 'Fake Payer', phone: '0711000775', service: 'drop', items: { [priceId('Basket')]: 1 }, payAmount: 600, payMethod: 'mpesa', payCode: 'UC41FAKEP1' } })).data;
+  const state = async () => {
+    const o = (await jane('/api/staff/orders/' + fk)).data.order, m = (await owner('/api/owner/money?show=month')).data;
+    const unpaid = (await jane('/api/staff/orders?filter=unpaid&q=' + fk)).data.orders.length;
+    const receipt = (await owner(`/api/staff/orders/${fk}/receipt`, { method: 'POST' })).data.order;
+    return { balance: o.balance, month: m.month, unpaid, onReceipt: receipt.payments.length, takings: (await owner('/api/owner/expenses')).data.takings };
+  };
+  const before = await state(), fid = (await row('UC41FAKEP1')).id;
+  const say = (result) => owner(`/api/owner/codes/${fid}/answer`, { method: 'PUT', body: { result } });
+  assert.deepEqual([before.balance, before.unpaid, before.onReceipt], [0, 0, 1]);
+  await say('fake');
+  assert.deepEqual(await state(), { balance: 600, month: before.month - 600, unpaid: 1, onReceipt: 0, takings: before.takings - 600 });
+  assert.equal((await row('UC41FAKEP1')).toConfirm, false);
+  assert.match((await pay('UC41FAKEP1', 600)).data.error, /already been recorded/); // a fake code can't be tried again
+  await say('real'); // not in the messages, but the owner says it is legit
+  assert.deepEqual(await state(), before);
+  assert.deepEqual([(await row('UC41FAKEP1')).toConfirm, (await row('UC41FAKEP1')).answer.result], [false, 'real']);
+  await say('fake');
+  await phone('MPESA', got('UC41FAKEP1', 600)); // the money turns up: asked again, still not counted
+  assert.deepEqual([(await row('UC41FAKEP1')).status, (await row('UC41FAKEP1')).toConfirm, (await state()).balance], ['back', true, 600]);
+  await say('real');
+  assert.deepEqual([(await row('UC41FAKEP1')).toConfirm, (await state()).balance], [false, 0]);
+  // With a final price, money given back is worked out again without the fake payment.
+  await owner(`/api/owner/orders/${fk}/final-price`, { method: 'PUT', body: { price: 500 } });
+  db.prepare("DELETE FROM bank_codes WHERE code = 'UC41FAKEP1'").run();
+  await say('fake');
+  assert.equal((await state()).balance, 500);
+  await say('real');
+  assert.deepEqual([(await state()).balance, (await state()).month], [0, before.month - 100]);
+  // Cash needs no code and is only listed.
+  await jane(`/api/staff/orders/${number}/payments`, { method: 'POST', body: { amount: 45, method: 'cash', code: '' } });
+  assert.ok((await owner('/api/owner/codes')).data.cash.some((p) => p.amount === 45 && p.number === number && p.by === 'Jane'));
+
   // A backup file, and removing a message.
   const file = (await owner('/api/owner/bank-messages/file', { method: 'POST', body: { messages: [{ from: 'MPESA', text: got('UC41AAAAA7', 5), sentStamp: String(stamp) }, { from: '0712000111', text: got('UC41AAAAA8', 5), sentStamp: String(stamp) }, null] } })).data;
   assert.deepEqual([file.saved, file.sender], [1, 2]);

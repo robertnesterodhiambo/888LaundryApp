@@ -312,3 +312,9 @@ export function mpesaBox(codeInput, amountInput) {
   codeInput.setAttribute('autocomplete', 'off');
   codeInput.setAttribute('spellcheck', 'false');
 }
+/** Cash has no code, so the M-Pesa code box shows only for M-Pesa. */
+export function cashHidesCode(method, codeInput) {
+  const fit = () => { const cash = method.value === 'cash'; codeInput.closest('label').hidden = cash; if (cash) codeInput.value = ''; };
+  method.addEventListener('change', fit);
+  fit();
+}

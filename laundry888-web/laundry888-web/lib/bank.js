@@ -1,7 +1,7 @@
 // The owner's M-PESA and I&M Bank messages: reading them, and checking payment codes against them.
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { bankOf, BANK_SINCE } from '../public/js/bank-senders.js';
-import { LIVE_PAYMENT, BALANCE_SQL, nowIso } from './logic.js';
+import { LIVE_PAYMENT, NOT_DELETED, BALANCE_SQL, nowIso } from './logic.js';
 
 const SINCE = new Date(BANK_SINCE).toISOString();
 const sha = (v) => createHash('sha256').update(String(v)).digest('hex');
@@ -96,36 +96,39 @@ const hasMessages = (db) => !!db.prepare('SELECT 1 FROM bank_messages LIMIT 1').
 export function checkedPayments(db) {
   const started = hasMessages(db);
   const rows = db.prepare(`SELECT p.id, p.amount, p.code, p.received_at AS at, o.number, o.status AS step, c.name AS customer, u.name AS by,
-      ${BALANCE_SQL} AS balance, (SELECT SUM(x.amount - x.returned) FROM payments x WHERE x.order_id = o.id) AS paid,
+      ${BALANCE_SQL} AS balance, (SELECT COALESCE(SUM(p.amount - p.returned), 0) FROM payments p WHERE p.order_id = o.id AND ${LIVE_PAYMENT}) AS paid,
       (o.final_price IS NOT NULL OR EXISTS (SELECT 1 FROM order_lines l WHERE l.order_id = o.id)) AS priced,
       k.result, k.status AS seen, k.note, k.at AS checked_at
     FROM payments p JOIN orders o ON o.id = p.order_id JOIN customers c ON c.id = o.customer_id
     LEFT JOIN users u ON u.id = p.recorded_by LEFT JOIN code_checks k ON k.payment_id = p.id
-    WHERE p.method = 'mpesa' AND p.received_at >= ? AND ${LIVE_PAYMENT} ORDER BY p.received_at DESC, p.id DESC`).all(SINCE);
+    WHERE p.method = 'mpesa' AND p.received_at >= ? AND ${NOT_DELETED} ORDER BY p.received_at DESC, p.id DESC`).all(SINCE);
   const byCode = new Map(), usedBy = new Map(), overSeen = new Set();
   for (const m of db.prepare(`SELECT b.code, m.* FROM bank_codes b JOIN bank_messages m ON m.id = b.message_id
       WHERE b.code IN (SELECT code FROM payments WHERE method = 'mpesa')`).all()) byCode.set(m.code, [...(byCode.get(m.code) || []), m]);
-  for (const p of rows) for (const m of byCode.get(p.code) || []) if (m.kind === 'in') usedBy.set(m.id, [...(usedBy.get(m.id) || []), p]);
+  for (const p of rows) if (p.result !== 'fake') for (const m of byCode.get(p.code) || []) if (m.kind === 'in') usedBy.set(m.id, [...(usedBy.get(m.id) || []), p]);
   return rows.map((p) => {
     const msgs = byCode.get(p.code) || [];
     let v = started ? verdict(msgs, p.amount) : waiting;
     const twin = msgs.flatMap((m) => usedBy.get(m.id) || []).find((x) => x.id !== p.id);
-    if (twin && v.status !== 'reversed') v = { ...v, status: 'twice', flag: `Same money also recorded on ${twin.number}` };
+    if (twin && p.result !== 'fake' && v.status !== 'reversed') v = { ...v, status: 'twice', flag: `Same money also recorded on ${twin.number}` };
     // The code is right, but the order now has more money than its bill. Only its newest payment says so.
-    else if (v.status === 'found' && p.priced && p.step !== 'cancelled' && p.balance < 0 && !overSeen.has(p.number)) {
+    else if (v.status === 'found' && p.result !== 'fake' && p.priced && p.step !== 'cancelled' && p.balance < 0 && !overSeen.has(p.number)) {
       overSeen.add(p.number);
       v = { ...v, status: 'over', flag: `Paid ${ksh(-p.balance)} more than the bill` };
     }
-    // The owner's own answer holds only while the messages still say the same.
-    const answer = p.result && p.seen === v.status ? { result: p.result, note: p.note, at: p.checked_at } : null;
+    // "Legit" holds only while the messages still say the same. "Fake" holds until the owner changes it,
+    // but it comes back to be confirmed if the money turns up after all.
+    const back = p.result === 'fake' && v.status === 'found' && p.seen !== 'found';
+    if (back) v = { ...v, status: 'back', flag: 'Marked fake, but now in your messages' };
+    const answer = p.result && !back && (p.result === 'fake' || p.seen === v.status) ? { result: p.result, note: p.note, at: p.checked_at } : null;
     return { id: p.id, amount: p.amount, code: p.code, at: p.at, number: p.number, customer: p.customer, by: p.by,
       bill: p.priced ? p.balance + p.paid : null, owes: Math.max(0, p.priced ? p.balance : 0),
-      ...v, answer, toConfirm: !!v.flag && !answer, messages: msgs.map(msgDto) };
+      ...v, answer, fake: p.result === 'fake', toConfirm: !!v.flag && !answer, messages: msgs.map(msgDto) };
   });
 }
 
-/** The live payment that already used this money, under this code or the other code of the same message. */
-export const moneyUsed = (db, code) => db.prepare(`SELECT p.code FROM payments p WHERE ${LIVE_PAYMENT} AND (p.code = ?1 OR p.code IN (
+/** The payment that already used this money, under this code or the other code of the same message. */
+export const moneyUsed = (db, code) => db.prepare(`SELECT p.code FROM payments p WHERE ${NOT_DELETED} AND (p.code = ?1 OR p.code IN (
     SELECT b.code FROM bank_codes a JOIN bank_messages m ON m.id = a.message_id AND m.kind = 'in' JOIN bank_codes b ON b.message_id = m.id WHERE a.code = ?1)) LIMIT 1`).get(code)?.code;
 
 /** Looks up any code, typed or inside a pasted message. Returns null when there is no code in it. */
@@ -135,8 +138,8 @@ export function lookUpCode(db, raw) {
   const code = /^(?=.*\d)[A-Z0-9]{6,25}$/.test(one) ? one : codesIn(typed)[0] ?? codesIn(typed.toUpperCase())[0];
   if (!code) return null;
   const msgs = db.prepare('SELECT m.* FROM bank_messages m JOIN bank_codes b ON b.message_id = m.id WHERE b.code = ? ORDER BY m.id').all(code);
-  const orders = db.prepare(`SELECT p.amount, p.received_at AS at, o.number, c.name AS customer FROM payments p JOIN orders o ON o.id = p.order_id
-    JOIN customers c ON c.id = o.customer_id WHERE p.code = ? AND ${LIVE_PAYMENT}`).all(moneyUsed(db, code) ?? code);
+  const orders = db.prepare(`SELECT p.amount, p.received_at AS at, o.number, c.name AS customer, NOT (${LIVE_PAYMENT}) AS fake FROM payments p JOIN orders o ON o.id = p.order_id
+    JOIN customers c ON c.id = o.customer_id WHERE p.code = ? AND ${NOT_DELETED}`).all(moneyUsed(db, code) ?? code);
   return { code, ...(hasMessages(db) ? verdict(msgs, orders[0]?.amount) : waiting), messages: msgs.map(msgDto), orders };
 }
 

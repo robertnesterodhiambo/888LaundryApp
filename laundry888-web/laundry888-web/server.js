@@ -9,11 +9,12 @@ import { mailerFromEnv } from './lib/mail.js';
 import { smsFromEnv, deliveryText, deliveryAddress, ownerText, addressParts } from './lib/sms.js';
 import { whatsappFromEnv, TEMPLATES } from './lib/whatsapp.js';
 import { saveBankMessage, splitPasted, checkedPayments, lookUpCode, listMessages, moneyUsed, newPhoneKey, phoneKeyOk } from './lib/bank.js';
+import { BANK_SINCE } from './public/js/bank-senders.js';
 import { startBackups, snapshot, backupAllowed } from './lib/backup.js';
 import {
   BUSINESS, normalizePhone, validPhone, nairobiDate, nowIso, STATUSES, CLOSED,
   COUNTED_FIRST_SQL, SPOTTED_FIRST_SQL, liveOffers, publicOffer, offerIsLive, discountFor, loadOrder, loadOrders, customerView, employeeView, CUSTOMER_CAN_CHANGE,
-  createOrder, updateOrder, setStatus, EXPENSE_CATEGORIES, PIECES, readPieces, savePieces, cleanCode, findMpesaCode, listView, BALANCE_SQL, priceOrder, workStarted, sameItems, flowOf, slotProblem, deliversTooEarly, HOURS, HOURS_TEXT, nairobiNowLocal, deleteOrder, LIVE_PAYMENT, issueReceipt, setFinalPrice, billFor,
+  createOrder, updateOrder, setStatus, EXPENSE_CATEGORIES, PIECES, readPieces, savePieces, cleanCode, findMpesaCode, listView, BALANCE_SQL, priceOrder, workStarted, sameItems, flowOf, slotProblem, deliversTooEarly, HOURS, HOURS_TEXT, nairobiNowLocal, deleteOrder, LIVE_PAYMENT, settleReturned, issueReceipt, setFinalPrice, billFor,
 } from './lib/logic.js';
 import {
   hashPassword, checkPassword, passwordProblem, startSession, endSession, loadUser, isStaff,
@@ -766,7 +767,7 @@ export function createApp(db, { sendMail = null, sendSms = null, whatsapp = null
   staff.post('/orders/:number/receipt', (req, res) => {
     const o = loadOrder(db, 'o.number = ?', req.params.number);
     if (!o || notForEmployee(req, o)) return res.status(404).json({ error: 'Order not found.' });
-    res.json({ receipt: issueReceipt(db, o.id), order: billFor(o) });
+    res.json({ receipt: issueReceipt(db, o.id), order: billFor({ ...o, payments: o.payments.filter((p) => !p.fake) }) });
   });
 
   staff.get('/pickups', (req, res) => {
@@ -842,7 +843,10 @@ export function createApp(db, { sendMail = null, sendSms = null, whatsapp = null
     const payments = checkedPayments(db);
     return {
       payments: payments.filter((p) => p.toConfirm || p.answer),
-      found: payments.filter((p) => p.status === 'found').length,
+      legit: payments.filter((p) => !p.fake && (p.status === 'found' || p.answer)).length,
+      cash: db.prepare(`SELECT p.amount - p.returned AS amount, p.received_at AS at, o.number, c.name AS customer, u.name AS by FROM payments p
+        JOIN orders o ON o.id = p.order_id JOIN customers c ON c.id = o.customer_id LEFT JOIN users u ON u.id = p.recorded_by
+        WHERE p.method = 'cash' AND p.received_at >= ? AND ${LIVE_PAYMENT} ORDER BY p.received_at DESC LIMIT 50`).all(new Date(BANK_SINCE).toISOString()),
       toConfirm: payments.filter((p) => p.toConfirm).length,
       total: db.prepare('SELECT COUNT(*) n FROM bank_messages').get().n,
       messages: listMessages(db, q),
@@ -856,19 +860,28 @@ export function createApp(db, { sendMail = null, sendSms = null, whatsapp = null
     if (!found) throw new Bad('There is no transaction code in that. An M-PESA code has 10 letters and numbers, like ULJ9T6KXUO.', 'code');
     res.json(found);
   });
+  const settleOrder = (paymentId) => { const p = db.prepare('SELECT order_id FROM payments WHERE id = ?').get(paymentId); if (p) settleReturned(db, p.order_id); };
   owner.put('/codes/:id/answer', (req, res) => {
     const p = checkedPayments(db).find((x) => x.id === Number(req.params.id));
     if (!p) return res.status(404).json({ error: 'Payment not found.' });
-    if (!p.flag) throw new Bad('This code is no longer flagged.');
+    if (!p.flag && !p.answer) throw new Bad('This code is no longer flagged.');
     const result = req.body.result;
     if (!['real', 'fake'].includes(result)) throw new Bad('Choose an answer.');
-    db.prepare(`INSERT INTO code_checks (payment_id, result, status, note, checked_by, at) VALUES (?, ?, ?, ?, ?, ?)
-      ON CONFLICT(payment_id) DO UPDATE SET result = excluded.result, status = excluded.status, note = excluded.note, checked_by = excluded.checked_by, at = excluded.at`)
-      .run(p.id, result, p.status, text(req.body.note), req.user.id, nowIso());
+    // A confirmed payment that was marked fake is checked again as if it never was, so remember what it will show then.
+    tx(db, () => {
+      db.prepare('DELETE FROM code_checks WHERE payment_id = ?').run(p.id);
+      const { status } = checkedPayments(db).find((x) => x.id === p.id);
+      db.prepare('INSERT INTO code_checks (payment_id, result, status, note, checked_by, at) VALUES (?, ?, ?, ?, ?, ?)')
+        .run(p.id, result, status, text(req.body.note), req.user.id, nowIso());
+      settleOrder(p.id);
+    });
     res.json({ ok: true });
   });
   owner.delete('/codes/:id/answer', (req, res) => {
-    db.prepare('DELETE FROM code_checks WHERE payment_id = ?').run(Number(req.params.id));
+    tx(db, () => {
+      db.prepare('DELETE FROM code_checks WHERE payment_id = ?').run(Number(req.params.id));
+      settleOrder(Number(req.params.id));
+    });
     res.json({ ok: true });
   });
   /** Adds several messages and counts what happened to them. */

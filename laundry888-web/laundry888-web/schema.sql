@@ -205,7 +205,8 @@ CREATE TABLE IF NOT EXISTS bank_codes (
   code       TEXT    NOT NULL,
   PRIMARY KEY (code, message_id)
 );
--- The owner's own answer on a flagged code. status = what was flagged then; if that changes, it is flagged again.
+-- The owner's own answer on a flagged code. A payment marked fake isn't counted anywhere.
+-- status = what was flagged then; if that changes, a payment marked real is flagged again.
 CREATE TABLE IF NOT EXISTS code_checks (
   payment_id INTEGER PRIMARY KEY REFERENCES payments(id) ON DELETE CASCADE,
   result     TEXT    NOT NULL CHECK (result IN ('real', 'fake')),

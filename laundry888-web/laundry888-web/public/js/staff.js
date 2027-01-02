@@ -2,7 +2,7 @@
 import {
   $, $$, api, esc, ksh, session, stepsHtml, progressHtml, summaryHtml, pill, lineText, fmtTime, fmtLocal, fmtDay,
   showErrors, clearErrors, toast, estimate, itemRowsHtml, readItems, icon, logoHtml, logout, emptyHtml,
-  pieceInputsHtml, readPieceInputs, pieceTotal, piecesChipsHtml, slotsFor, firstOpenDay, timeLabel, mpesaBox,
+  pieceInputsHtml, readPieceInputs, pieceTotal, piecesChipsHtml, slotsFor, firstOpenDay, timeLabel, mpesaBox, cashHidesCode,
 } from './common.js';
 import { bankOf, BANK_SINCE } from './bank-senders.js';
 import { receiptHtml } from './receipt.js';
@@ -233,7 +233,7 @@ async function orderView(number) {
             <label class="full">M-Pesa code<input name="code" data-field="code" autocapitalize="characters"></label>
           </div><p><button class="btn pri">Save payment</button></p></form>` : ''}
         ${bills && o.payments.length ? `<div class="card" style="margin-top:14px"><h3>Payments</h3><table class="small"><tbody>${o.payments.map((p) =>
-          `<tr><td>${esc(fmtTime(p.at))}<br><span class="muted">${p.method === 'mpesa' ? 'M-Pesa' : 'Cash'} ${esc(p.code)}</span></td><td class="num"><b>${ksh(p.amount)}</b>${p.returned ? `<br><span class="small muted">${ksh(p.returned)} given back</span>` : ''}<br><span class="small muted">Confirmed by ${esc(p.by || '—')}</span></td></tr>`).join('')}</tbody></table></div>` : ''}
+          `<tr><td>${esc(fmtTime(p.at))}<br><span class="muted">${p.method === 'mpesa' ? 'M-Pesa' : 'Cash'} ${esc(p.code)}</span></td><td class="num">${p.fake ? `<s>${ksh(p.amount)}</s><br><span class="small owe">Fake, not counted</span>` : `<b>${ksh(p.amount)}</b>`}${p.returned ? `<br><span class="small muted">${ksh(p.returned)} given back</span>` : ''}<br><span class="small muted">Confirmed by ${esc(p.by || '—')}</span></td></tr>`).join('')}</tbody></table></div>` : ''}
         ${owner ? `<div class="card" style="margin-top:14px"><h3>Delete this order</h3>
           <p class="small muted" style="margin:0 0 12px">It leaves every list, and the customer no longer sees it. A copy is kept under Deleted orders.${o.paid ? ` <b>The ${ksh(o.paid)} paid on it also leaves the Money totals.</b>` : ''}</p>
           <button class="btn sm danger" type="button" id="del-order">Hold to delete order</button></div>` : ''}
@@ -300,7 +300,7 @@ async function orderView(number) {
     } catch (err) { toast(err.message); } finally { b.disabled = false; }
   });
   const pay = $('#pay');
-  if (pay) mpesaBox(pay.code, pay.amount);
+  if (pay) { mpesaBox(pay.code, pay.amount); cashHidesCode(pay.method, pay.code); }
   pay?.addEventListener('submit', async (e) => {
     e.preventDefault(); clearErrors(pay);
     try {
@@ -325,7 +325,7 @@ function wireFinalPrice(o, reload) {
   if (!f) return;
   const url = `/owner/orders/${encodeURIComponent(o.number)}/final-price`;
   const normal = o.lowered ? o.lowered.from : o.total;
-  const received = o.payments.reduce((a, p) => a + p.amount + (p.returned || 0), 0);
+  const received = o.payments.reduce((a, p) => a + (p.fake ? 0 : p.amount + (p.returned || 0)), 0);
   const note = () => {
     const v = Math.round(Number(f.price.value) || 0);
     $('#fp-note').innerHTML = v > 0 && v < normal
@@ -455,7 +455,7 @@ async function orderFormView(number) {
     });
     find.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); $('button[data-i]', results)?.click(); } });
   }
-  if (f.payCode) mpesaBox(f.payCode, f.payAmount);
+  if (f.payCode) { mpesaBox(f.payCode, f.payAmount); cashHidesCode(f.payMethod, f.payCode); }
   const showDeliv = () => $$('.deliv', f).forEach((el) => { el.hidden = f.service.value !== 'delivery'; });
   const upd = () => estimate(f, $('#lines'), $('#tot'), bills && !locked);
   f.addEventListener('input', upd); f.addEventListener('change', showDeliv); upd(); showDeliv();
@@ -507,8 +507,8 @@ async function pickupsView() {
 
 // ---------------- owner: money ----------------
 let moneyShow = 'today';
-const codeCheck = (c) => (!c || c.status === 'waiting' ? '' : '<br>' + (c.status === 'found' ? '<span class="small paid">Found</span>' : c.answer === 'real' ? '<span class="small paid">You checked it</span>'
-  : `<a class="small owe" href="#codes">${c.answer ? 'You marked it fake' : esc(c.flag)}</a>`));
+const codeCheck = (c) => (!c || c.status === 'waiting' ? '' : '<br>' + (c.status === 'found' ? '<span class="small paid">Found</span>' : c.answer ? '<span class="small paid">Legit, confirmed by you</span>'
+  : `<a class="small owe" href="#codes">${esc(c.flag)}</a>`));
 async function moneyView() {
   const d = await api('/owner/money?show=' + moneyShow);
   const top = Math.max(1, ...d.days.map((x) => x.total));
@@ -549,32 +549,38 @@ const FLAG_HELP = {
   less: 'The customer paid less than was recorded, or you agreed a lower price that is not on the order yet.',
   over: 'The customer overpaid, or you agreed a higher price that is not on the order yet.',
   twice: 'One payment is recorded twice.',
+  back: 'It still counts as unpaid. Confirm it to count it again.',
 };
 let codesQ = '';
 async function codesView(key = '') {
   const d = await api('/owner/codes?q=' + encodeURIComponent(codesQ));
-  const todo = d.payments.filter((p) => p.toConfirm), answered = d.payments.filter((p) => p.answer);
+  const todo = d.payments.filter((p) => p.toConfirm), faked = d.payments.filter((p) => p.answer?.result === 'fake'), answered = d.payments.filter((p) => p.answer?.result === 'real');
   const site = location.origin + '/api/phone-messages', template = `{"key":"${key}","from":"%from%","text":"%text%","sentStamp":%sentStamp%}`;
   const pay = (p) => `<p style="margin:0"><b class="code">${esc(p.code)}</b> · <b>${ksh(p.amount)}</b> · <a href="#order/${encodeURIComponent(p.number)}">${esc(p.number)}</a> ${esc(p.customer)}<br>
     <span class="small muted">Recorded ${esc(fmtTime(p.at))} by ${esc(p.by || '—')}${p.bill == null ? '' : ` · Bill ${ksh(p.bill)}${p.owes ? `, still owes ${ksh(p.owes)}` : ''}`}</span></p>`;
-  const codeDoubt = (p) => ['missing', 'reversed', 'twice'].includes(p.status);
+  const codeDoubt = (p) => p.fake || ['missing', 'reversed', 'twice'].includes(p.status);
+  const answeredHtml = (p) => `<div class="card flagged">${pay(p)}
+    <p style="margin:10px 0 0"><span class="pill ${p.fake ? 'st-cancelled' : 'st-ready'}">${p.fake ? 'Fake' : 'Legit'}</span> ${esc(p.flag || '')}${p.answer.note ? ' · ' + esc(p.answer.note) : ''}</p>
+    <p class="row-btns" style="margin:10px 0 0">${p.fake ? `<button class="btn sm pri" type="button" data-legit="${p.id}" data-note="${esc(p.answer.note)}">It is legit after all</button>` : `<button class="btn sm" type="button" data-undo="${p.id}">Undo</button>`}</p></div>`;
   view.innerHTML = `${head('Check codes', 'Codes recorded on orders, checked against your own M-PESA and I&M money-in messages from 1 January 2027. Only you can open this page.')}
     <form id="look" class="card" novalidate style="margin-bottom:18px"><p class="msg form-msg" hidden></p>
       <label>Check a code<input name="code" data-field="code" autocapitalize="characters" autocomplete="off" spellcheck="false" placeholder="Type a code, or paste the message the customer showed you"></label>
       <button class="btn pri" style="margin-top:12px">${icon('shield')} Check</button><div id="look-out" role="status"></div></form>
     <div class="kpis" style="grid-template-columns:repeat(3,minmax(0,1fr))">
       <div class="kpi ${d.toConfirm ? 'bad' : ''}"><span class="ic">${icon('alert')}</span><div><b>${d.toConfirm}</b><span>To confirm</span></div></div>
-      <div class="kpi ok"><span class="ic">${icon('check')}</span><div><b>${d.found}</b><span>Payments found</span></div></div>
+      <div class="kpi ok"><span class="ic">${icon('check')}</span><div><b>${d.legit}</b><span>Legit payments</span></div></div>
       <div class="kpi"><span class="ic">${icon('phone')}</span><div><b>${d.total}</b><span>Messages</span></div></div></div>
     <section><h2>To confirm (${todo.length})</h2>
       ${!d.total ? '<p class="msg">No messages are in yet, so nothing is checked. Add them below.</p>' : todo.length ? todo.map((p) => `<form class="card flagged" data-id="${p.id}" novalidate>
         <p class="msg form-msg" hidden></p>${pay(p)}<p style="margin:10px 0"><span class="pill st-cancelled">${esc(p.flag)}</span> ${FLAG_HELP[p.status]}</p>
         ${p.messages.map((m) => bankMessageHtml(m)).join('')}
         <label>Note (optional)<input name="note" maxlength="200" placeholder="For example: paid to my other number"></label>
-        <p class="row-btns" style="margin:12px 0 0"><button class="btn sm pri" value="real">${codeDoubt(p) ? 'I confirmed the money' : 'I checked it'}</button>${codeDoubt(p) ? '<button class="btn sm danger" value="fake">The code is fake</button>' : ''}</p></form>`).join('') : '<p class="msg">Nothing to confirm.</p>'}
-      ${answered.length ? `<details style="margin-top:12px"><summary>Already answered by you (${answered.length})</summary>${answered.map((p) => `<div class="card flagged">${pay(p)}
-        <p style="margin:10px 0 0"><span class="pill ${p.answer.result === 'real' ? 'st-ready' : 'st-cancelled'}">${p.answer.result === 'real' ? (codeDoubt(p) ? 'You confirmed the money' : 'You checked it') : 'You marked it fake'}</span> ${esc(p.flag)}${p.answer.note ? ' · ' + esc(p.answer.note) : ''}
-        <button class="btn sm" type="button" data-undo="${p.id}">Undo</button></p></div>`).join('')}</details>` : ''}</section>
+        <p class="row-btns" style="margin:12px 0 0"><button class="btn sm pri" value="real">${codeDoubt(p) ? 'It is legit' : 'I checked it'}</button>${codeDoubt(p) ? '<button class="btn sm danger" value="fake">It is fake</button>' : ''}</p>${codeDoubt(p) ? '<p class="small muted" style="margin:10px 0 0">Fake takes it off your totals and shows the order as unpaid, until you change it here.</p>' : ''}</form>`).join('') : '<p class="msg">Nothing to confirm.</p>'}
+      ${faked.length ? `<h3 style="margin-top:22px">Marked fake, not counted (${faked.length})</h3>${faked.map(answeredHtml).join('')}` : ''}
+      ${answered.length ? `<details style="margin-top:12px"><summary>Confirmed by you (${answered.length})</summary>${answered.map(answeredHtml).join('')}</details>` : ''}</section>
+    <section><h2>Cash payments</h2><p class="small muted">Cash has no code, so it is never flagged.${d.cash.length === 50 ? ' The newest 50 are shown.' : ''}</p>
+      ${d.cash.length ? `<div class="scroll"><table class="stack"><thead><tr><th>Time</th><th>Order</th><th>Customer</th><th class="num">Amount</th><th>Received by</th></tr></thead><tbody>${d.cash.map((p) =>
+        `<tr><td>${esc(fmtTime(p.at))}</td><td><a href="#order/${encodeURIComponent(p.number)}">${esc(p.number)}</a></td><td>${esc(p.customer)}</td><td class="num"><b>${ksh(p.amount)}</b></td><td>${esc(p.by || '—')}</td></tr>`).join('')}</tbody></table></div>` : emptyHtml('No cash payments yet.', 'wallet')}</section>
     <section><h2>Add messages</h2>
       <div class="two" style="grid-template-columns:repeat(auto-fit,minmax(min(100%,380px),1fr))">
       <div class="card"><h3>From your phone, by itself (Android)</h3>
@@ -612,13 +618,16 @@ async function codesView(key = '') {
       $('#look-out').innerHTML = `<p style="margin:16px 0 10px"><b class="code">${esc(r.code)}</b> ${r.status === 'waiting' ? 'No messages are in yet, so this can\'t be checked.'
         : r.flag ? `<span class="pill st-cancelled">${esc(r.flag)}</span> ${FLAG_HELP[r.status]}` : '<span class="pill st-ready">Found</span> This code is in your messages.'}</p>
         ${r.messages.map((m) => bankMessageHtml(m)).join('')}
-        <p class="small muted">${r.orders.length ? r.orders.map((o) => `Recorded on <a href="#order/${encodeURIComponent(o.number)}">${esc(o.number)}</a> ${esc(o.customer)}, ${ksh(o.amount)}.`).join(' ') : 'Not recorded on any order.'}</p>`;
+        <p class="small muted">${r.orders.length ? r.orders.map((o) => `Recorded on <a href="#order/${encodeURIComponent(o.number)}">${esc(o.number)}</a> ${esc(o.customer)}, ${ksh(o.amount)}${o.fake ? '. You marked it fake, so it isn\'t counted' : ''}.`).join(' ') : 'Not recorded on any order.'}</p>`;
     } catch (err) { showErrors(look, err); }
   });
   $$('form.flagged', view).forEach((f) => f.addEventListener('submit', async (e) => {
     e.preventDefault(); clearErrors(f);
     try { await api(`/owner/codes/${f.dataset.id}/answer`, { method: 'PUT', body: { result: e.submitter?.value || 'real', note: f.note.value } }); toast('Saved.'); codesView(); }
     catch (err) { showErrors(f, err); }
+  }));
+  $$('[data-legit]', view).forEach((b) => b.addEventListener('click', async () => {
+    try { await api(`/owner/codes/${b.dataset.legit}/answer`, { method: 'PUT', body: { result: 'real', note: b.dataset.note } }); toast('Counted as paid again.'); codesView(); } catch (err) { toast(err.message); }
   }));
   $$('[data-undo]', view).forEach((b) => b.addEventListener('click', async () => {
     try { await api(`/owner/codes/${b.dataset.undo}/answer`, { method: 'DELETE' }); codesView(); } catch (err) { toast(err.message); }
@@ -1031,7 +1040,7 @@ function deletedOrder(o) {
       </section>
       <aside><div class="card"><h3>Bill</h3>${o.lines.length ? summaryHtml(o) : '<p class="muted" style="margin:0">It was never priced.</p>'}</div>
         ${o.payments.length ? `<div class="card" style="margin-top:14px"><h3>Payments</h3><table class="small"><tbody>${o.payments.map((p) =>
-          `<tr><td>${esc(fmtTime(p.at))}<br><span class="muted">${p.method === 'mpesa' ? 'M-Pesa' : 'Cash'} ${esc(p.code)}</span></td><td class="num"><b>${ksh(p.amount)}</b>${p.returned ? `<br><span class="small muted">${ksh(p.returned)} given back</span>` : ''}<br><span class="small muted">Confirmed by ${esc(p.by || '—')}</span></td></tr>`).join('')}</tbody></table></div>` : ''}
+          `<tr><td>${esc(fmtTime(p.at))}<br><span class="muted">${p.method === 'mpesa' ? 'M-Pesa' : 'Cash'} ${esc(p.code)}</span></td><td class="num">${p.fake ? `<s>${ksh(p.amount)}</s><br><span class="small owe">Fake, not counted</span>` : `<b>${ksh(p.amount)}</b>`}${p.returned ? `<br><span class="small muted">${ksh(p.returned)} given back</span>` : ''}<br><span class="small muted">Confirmed by ${esc(p.by || '—')}</span></td></tr>`).join('')}</tbody></table></div>` : ''}
       </aside></div>`;
 }
 
