@@ -5,7 +5,7 @@ import { randomBytes } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openDb, seedPrices } from './lib/db.js';
-import { startBackups } from './lib/backup.js';
+import { startBackups, snapshot, backupAllowed } from './lib/backup.js';
 import {
   BUSINESS, normalizePhone, validPhone, nairobiDate, nowIso, STATUSES, CLOSED,
   COUNTED_FIRST_SQL, liveOffers, publicOffer, offerIsLive, discountFor, loadOrder, loadOrders, customerView, employeeView, CUSTOMER_CAN_CHANGE,
@@ -819,6 +819,13 @@ export function createApp(db) {
       db.prepare('DELETE FROM sessions WHERE user_id = ?').run(u.id);
     }
     res.json({ ok: true });
+  });
+
+  // The daily copy for Google Drive (scripts/google-drive-backup). Without the right token it looks like any missing page.
+  api.get('/backup', (req, res, next) => {
+    if (!backupAllowed(req.get('X-Backup-Token'))) return next();
+    res.set({ 'Content-Type': 'application/octet-stream', 'Cache-Control': 'no-store, no-transform' });
+    res.send(snapshot(db));
   });
 
   api.use((req, res) => res.status(404).json({ error: 'Not found.' }));
