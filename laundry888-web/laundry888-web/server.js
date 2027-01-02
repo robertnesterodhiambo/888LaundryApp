@@ -836,8 +836,8 @@ export function createApp(db) {
   return app;
 }
 
-// Start the server when run directly (npm start).
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+/** Opens the database and starts listening. Used by npm start and by app.cjs (cPanel hosting). */
+export async function start() {
   const dbFile = process.env.DB_FILE || join(here, 'data', 'laundry.db');
   const db = openDb(dbFile);
   seedPrices(db);
@@ -845,9 +845,12 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const rootAdmin = await ensureRootAdmin(db);
   const hasOwner = db.prepare("SELECT 1 FROM users WHERE role = 'owner'").get();
   const port = Number(process.env.PORT) || 3000;
-  createApp(db).listen(port, () => {
+  return createApp(db).listen(port, () => {
     console.log(`${BUSINESS.name} is running: http://localhost:${port}`);
     if (!hasOwner) console.log('No owner login yet. Stop the server and run: npm run setup');
     if (!rootAdmin) console.log(`Deleted orders can't be opened yet: add ROOT_ADMIN_PASSWORD to the .env file and restart.`);
   });
 }
+
+// Start the server when run directly (npm start).
+if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) await start();
